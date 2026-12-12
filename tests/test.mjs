@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, readdirSync, statSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1115,6 +1115,41 @@ test("srcdiff strict gates and reports order and membership drift", () => {
   assert.match(out2, new RegExp(`diff: locations/${idx[1]}: only in world json`));
   // negative: missing source tree is a usage error, not a silent pass
   assert.equal(run("srcdiff", file, join(dir, "nope")).code, 1);
+});
+
+test("fmworld doctor reports GREEN on a healthy root and RED on broken parts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fmw-doctor-"));
+  const wdir = join(dir, "worlds", "softlock");
+  mkdirSync(wdir, { recursive: true });
+  const wf = join(wdir, "softlock.json");
+  assert.equal(run("scaffold", wf, "--name", "Softlock").code, 0);
+  const goodYaml = "semver: 0.1.0\nalpha: false\ntitle: \"Softlock - world {semver}\"\n";
+  writeFileSync(join(wdir, "build.yaml"), goodYaml);
+  const mdir = join(dir, "manifests");
+  mkdirSync(mdir, { recursive: true });
+  writeFileSync(join(mdir, "a-manifest.yaml"), "jobs:\n  - id: j1\n");
+  const green = run("doctor", "--root", dir, "--manifests", mdir);
+  assert.equal(green.code, 0);
+  assert.match(green.out, /doctor: GREEN/);
+  assert.match(green.out, /manifest parses: a-manifest\.yaml/);
+  // negative: malformed semver
+  writeFileSync(join(wdir, "build.yaml"), "semver: one-point-oh\nalpha: false\ntitle: \"x {semver}\"\n");
+  const semverBad = run("doctor", "--root", dir);
+  assert.equal(semverBad.code, 1);
+  assert.match(semverBad.out, /build\.yaml malformed \(semver\)/);
+  assert.match(semverBad.out, /doctor: RED/);
+  // negative: unparseable manifest
+  writeFileSync(join(wdir, "build.yaml"), goodYaml);
+  writeFileSync(join(mdir, "a-manifest.yaml"), "jobs: [\n  unclosed\n");
+  const manBad = run("doctor", "--root", dir, "--manifests", mdir);
+  assert.equal(manBad.code, 1);
+  assert.match(manBad.out, /manifest unparseable: a-manifest\.yaml/);
+  // negative: unparseable world json
+  writeFileSync(wf, "{ not json");
+  const jsonBad = run("doctor", "--root", dir);
+  assert.equal(jsonBad.code, 1);
+  assert.match(jsonBad.out, /RED/);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("split is idempotent", () => {

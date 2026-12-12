@@ -8,7 +8,7 @@
 
 import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
@@ -770,6 +770,23 @@ function diffArrays(av, bv, at, out) {
   for (const id of bMap.keys()) {
     if (!aMap.has(id)) out.push(`diff: ${at}/${id}: only in world json`);
   }
+}
+
+// flat build.yaml reader (build.yaml is flat top-level "key: value" only)
+function flatBuildYaml(text) {
+  const out = {};
+  for (const line of text.split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const i = t.indexOf(":");
+    if (i < 0) continue;
+    let v = t.slice(i + 1).trim();
+    if (/^".*"$/.test(v) || /^'.*'$/.test(v)) v = v.slice(1, -1);
+    else if (v === "true") v = true;
+    else if (v === "false") v = false;
+    out[t.slice(0, i).trim()] = v;
+  }
+  return out;
 }
 
 // ---------- dictionary keyword hygiene (lint) ----------
@@ -2011,6 +2028,76 @@ switch (cmd) {
     console.log(`ok: migrated ${basename(file)} -> ${pos[1]} (round-trip byte-identical, validated)`);
     break;
   }
+  case "doctor": {
+    // Toolchain health check: skill present, worlds validate, build.yaml
+    // semvers well-formed, opt-in manifest files parse. GREEN/RED summary;
+    // exit 1 on any RED so it can gate.
+    const root = f1(flags, "root") || process.cwd();
+    const fails = [];
+    const ok = (m) => console.log(`green: ${m}`);
+    const bad = (m) => { fails.push(m); console.log(`RED: ${m}`); };
+    const self = fileURLToPath(import.meta.url);
+    if (existsSync(self)) ok(`skill present: ${basename(self)}`);
+    else bad("skill file missing");
+    const wroot = join(root, "worlds");
+    const worldFiles = existsSync(wroot)
+      ? readdirSync(wroot, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => join(wroot, d.name, `${d.name}.json`))
+          .filter((f) => existsSync(f))
+      : [];
+    if (!existsSync(wroot)) bad(`no worlds dir at ${wroot}`);
+    else if (!worldFiles.length) bad("no world jsons under worlds/<name>/<name>.json");
+    for (const f of worldFiles) {
+      // pre-parse: loadWorld dies (process.exit) on broken input, which would
+      // escape the catch and swallow the RED summary
+      let disk;
+      try {
+        disk = JSON.parse(readFileSync(f, "utf8"));
+      } catch (e) {
+        bad(`${basename(f)}: unparseable json`);
+        continue;
+      }
+      try {
+        const { errs } = validate(disk);
+        if (errs.length) bad(`${basename(f)}: ${errs.length} validate error(s)`);
+        else ok(`${basename(f)}: validate`);
+      } catch (e) {
+        bad(`${basename(f)}: ${String(e.message || e).slice(0, 80)}`);
+      }
+      const by = join(dirname(f), "build.yaml");
+      if (!existsSync(by)) { console.log(`skip: ${basename(f)}: no build.yaml`); continue; }
+      const cfg = flatBuildYaml(readFileSync(by, "utf8"));
+      const semverOk = /^\d+\.\d+\.\d+$/.test(String(cfg.semver ?? ""));
+      const alphaOk = cfg.alpha === true || cfg.alpha === false;
+      const titleOk = typeof cfg.title === "string" && cfg.title.includes("{semver}");
+      if (semverOk && alphaOk && titleOk) ok(`${basename(f)}: build.yaml semver`);
+      else bad(`${basename(f)}: build.yaml malformed${semverOk ? "" : " (semver)"}${alphaOk ? "" : " (alpha)"}${titleOk ? "" : " (title template)"}`);
+    }
+    if (flags.manifests) {
+      const pats = (Array.isArray(flags.manifests) ? flags.manifests : [flags.manifests])
+        .flatMap((s) => s.split(",")).filter(Boolean);
+      for (const p of pats) {
+        const abs = isAbsolute(p) ? p : join(root, p);
+        const files = existsSync(abs) && statSync(abs).isDirectory()
+          ? readdirSync(abs).filter((n) => n.includes("manifest") && /\.ya?ml$/.test(n)).map((n) => join(abs, n))
+          : [abs];
+        for (const mf of files) {
+          if (!existsSync(mf)) { bad(`manifest missing: ${p}`); continue; }
+          try {
+            YAML.parse(readFileSync(mf, "utf8"));
+            ok(`manifest parses: ${basename(mf)}`);
+          } catch (e) {
+            bad(`manifest unparseable: ${basename(mf)}: ${String(e.message || e).slice(0, 60)}`);
+          }
+        }
+      }
+    }
+    console.log(fails.length ? `doctor: RED (${fails.length} failure(s))` : "doctor: GREEN");
+    if (fails.length) process.exit(1);
+    break;
+  }
+
   case "srcdiff": {
     if (!file) die("usage: fmworld srcdiff <world.json> [<srcdir>]");
     const srcdir = pos[1] || join(dirname(file), "src");
@@ -2091,6 +2178,7 @@ switch (cmd) {
   dict-validate <file>                schema gate (same contract as world validate)
   dict-lint <file> [--strict]         quality warnings (substring keys, inert, regex)
   srcdiff <world.json> [<srcdir>] [--strict]  src-vs-json divergence report
+  doctor [--root DIR] [--manifests LIST]   toolchain health: GREEN/RED summary
   kb-parity [--repair] [--strict] <world.json> [...]  shared-book keyword drift
                                    (report; --repair syncs via source + compile;
                                    non-gating unless --strict)
