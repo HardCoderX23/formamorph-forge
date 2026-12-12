@@ -356,6 +356,32 @@ test("lint flags missing playerDescription and entity-less locations (app rule p
   assert.match(out2, /info: entity pc-player \(Player\) has no playerDescription/);
 });
 
+test("lint flags dangling trait group refs (world and entity scoped)", () => {
+  const { file, w } = tmpWorld();
+  const j = w();
+  j.traits = [{ id: "t-ok", groupId: "tg-a" }, { id: "t-dang", groupId: "tg-missing" }];
+  j.traitGroups = [{ id: "tg-a", name: "A" }];
+  let other = j.entities.find((e) => !e.customPersona);
+  if (!other) { other = { id: "ent-x", name: "X" }; j.entities.push(other); }
+  other.traitGroups = [{ id: "tg-e", name: "E" }];
+  other.traits = [{ id: "et-ok", groupId: "tg-e" }, { id: "et-dang", groupId: "tg-z" }];
+  writeWorld(file, j);
+  let out = run("lint", file).out;
+  assert.match(out, /trait t-dang: groupId tg-missing not in world traitGroups/);
+  assert.match(out, /entity .*: trait et-dang groupId tg-z not in world or entity traitGroups/);
+  assert.doesNotMatch(out, /trait t-ok/);
+  assert.doesNotMatch(out, /trait et-ok/);
+  // resolving refs: no group warnings at all
+  const j2 = w();
+  j2.traits = [{ id: "t-ok", groupId: "tg-a" }];
+  const other2 = j2.entities.find((e) => !e.customPersona);
+  assert.ok(other2, "fixture entity present");
+  other2.traits = [{ id: "et-ok", groupId: "tg-e" }];
+  writeWorld(file, j2);
+  out = run("lint", file).out;
+  assert.doesNotMatch(out, /not in world traitGroups|not in world or entity traitGroups/);
+});
+
 test("lint --sources flags source-tree standard violations", () => {
   const { dir, file } = tmpWorld();
   run("embed", file, "--from", FIXTURES, "--map", "ent:pc-player=tiny.webp");

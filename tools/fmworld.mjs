@@ -1487,6 +1487,24 @@ switch (cmd) {
       if (tagSeen.has(n.imageTags)) warns.push(`duplicate imageTags on ${n.id} and ${tagSeen.get(n.imageTags)}`);
       else tagSeen.set(n.imageTags, n.id);
     }
+    // trait group refs resolve: world-level traits against world traitGroups;
+    // entity-scoped traits against world traitGroups plus the entity's own
+    // groups (persona-local dangling is validate's job, entity-scoped groups
+    // are the documented authoring shape for bundled worlds)
+    const wgIds = new Set((w.traitGroups || []).map((g) => g.id));
+    for (const t of w.traits || []) {
+      if (t.groupId && !wgIds.has(t.groupId)) {
+        warns.push(`trait ${t.id}: groupId ${t.groupId} not in world traitGroups`);
+      }
+    }
+    for (const e of w.entities || []) {
+      const local = new Set((e.traitGroups || []).map((g) => g.id));
+      for (const t of e.traits || []) {
+        if (t.groupId && !wgIds.has(t.groupId) && !local.has(t.groupId)) {
+          warns.push(`entity ${e.id}: trait ${t.id} groupId ${t.groupId} not in world or entity traitGroups`);
+        }
+      }
+    }
     if (flags.sources) {
       const sdir = typeof flags.sources === "string" ? flags.sources : flags.sources[0];
       for (const m of sourceTreeIssues(sdir)) warns.push(m);
