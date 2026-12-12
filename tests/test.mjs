@@ -387,6 +387,30 @@ test("lint flags dict keyword dups (warn), substring clusters and shared-kb pari
   assert.match(out, /borrowed|present in/);
 });
 
+test("fmworld diff reports src-vs-json divergence in both directions", () => {
+  const { dir, file } = tmpWorld();
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  assert.match(run("srcdiff", file).out, /in sync/);
+  // json hand-edited without recompiling
+  const j = JSON.parse(readFileSync(file, "utf8"));
+  j.locations[0].name = "Hand Edited";
+  writeWorld(file, j);
+  let out = run("srcdiff", file).out;
+  assert.match(out, /diff: locations\/.*field name differs/);
+  // restore json from src, then edit src without recompiling
+  assert.equal(run("compile", file, srcdir).code, 0);
+  assert.match(run("srcdiff", file).out, /in sync/);
+  const idx = YAML.parse(readFileSync(join(srcdir, "locations", "index.yaml"), "utf8"));
+  const lp = join(srcdir, "locations", `${idx[0]}.yaml`);
+  const node = YAML.parse(readFileSync(lp, "utf8"));
+  node.name = "Src Edited";
+  writeFileSync(lp, YAML.stringify(node, { lineWidth: 0 }));
+  out = run("srcdiff", file).out;
+  assert.match(out, /diff: locations\/.*field name differs/);
+  assert.equal(run("srcdiff", file, "--strict").code, 1);
+});
+
 test("kb-parity reports drift and borrows, repairs via source + compile", () => {
   const a = tmpWorld("World A");
   const b = tmpWorld("World B");

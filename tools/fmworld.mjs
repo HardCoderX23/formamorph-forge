@@ -719,6 +719,59 @@ function mutateDict(fn) {
   console.log("ok: " + basename(file) + " updated (backup at " + basename(file) + ".bak)");
 }
 
+// ---------- src-vs-json divergence (diff) ----------
+// The src/json drift class: json hand-edited without recompiling, or src
+// edited without recompiling. compileWorld is pure (no writes), so diff can
+// recompile in memory and compare against the on-disk json.
+function diffTrees(a, b, prefix = "", out = []) {
+  const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+  for (const k of keys) {
+    const av = a ? a[k] : undefined;
+    const bv = b ? b[k] : undefined;
+    const at = `${prefix}${k}`;
+    if (av === undefined) { out.push(`diff: ${at}: only in world json`); continue; }
+    if (bv === undefined) { out.push(`diff: ${at}: only in src`); continue; }
+    if (Array.isArray(av) && Array.isArray(bv)) {
+      diffArrays(av, bv, at, out);
+    } else if (JSON.stringify(av) !== JSON.stringify(bv)) {
+      out.push(`diff: ${at}: differs`);
+    }
+  }
+  return out;
+}
+
+function diffArrays(av, bv, at, out) {
+  // node collections carry ids: match by id, then compare fields; order is
+  // part of the contract (index.yaml / array order), so report order drift
+  const idOf = (x) => (x && typeof x === "object" && x.id) ? x.id : null;
+  const aIds = av.map(idOf);
+  const bIds = bv.map(idOf);
+  if (aIds.some((x) => x === null) || bIds.some((x) => x === null)) {
+    if (JSON.stringify(av) !== JSON.stringify(bv)) out.push(`diff: ${at}: differs`);
+    return;
+  }
+  if (JSON.stringify(aIds) !== JSON.stringify(bIds)) out.push(`diff: ${at}: order differs`);
+  const bMap = new Map(bv.map((x) => [x.id, x]));
+  const aMap = new Map(av.map((x) => [x.id, x]));
+  for (const [id, node] of aMap) {
+    if (!bMap.has(id)) { out.push(`diff: ${at}/${id}: only in src`); continue; }
+    const fields = new Set([...Object.keys(node), ...Object.keys(bMap.get(id))]);
+    for (const f of fields) {
+      const x = node[f], y = bMap.get(id)[f];
+      if (JSON.stringify(x) !== JSON.stringify(y)) {
+        const fmt = (v) => {
+          const s = JSON.stringify(v);
+          return s.length > 60 ? s.slice(0, 57) + "..." : s;
+        };
+        out.push(`diff: ${at}/${id}: field ${f} differs (src ${fmt(x)} | json ${fmt(y)})`);
+      }
+    }
+  }
+  for (const id of bMap.keys()) {
+    if (!aMap.has(id)) out.push(`diff: ${at}/${id}: only in world json`);
+  }
+}
+
 // ---------- dictionary keyword hygiene (lint) ----------
 // The lint-invisible class caught by manual review: a dictionary entry's `key`
 // list is keyword matching surface, so a keyword repeated inside one book
@@ -1958,6 +2011,22 @@ switch (cmd) {
     console.log(`ok: migrated ${basename(file)} -> ${pos[1]} (round-trip byte-identical, validated)`);
     break;
   }
+  case "srcdiff": {
+    if (!file) die("usage: fmworld srcdiff <world.json> [<srcdir>]");
+    const srcdir = pos[1] || join(dirname(file), "src");
+    if (!existsSync(srcdir)) die(`no source tree at ${srcdir} (run split first?)`);
+    const compiled = compileWorld(srcdir);
+    const onDisk = loadWorld(file);
+    const lines = diffTrees(compiled, onDisk);
+    if (!lines.length) console.log("diff: src and world json are in sync");
+    else {
+      console.log(lines.join("\n"));
+      console.log(`diff: ${lines.length} divergence line(s) - src is authoring truth; recompile or fix the json`);
+    }
+    if (flags.strict && lines.length) process.exit(1);
+    break;
+  }
+
   case "sources-status": {
     if (!pos[1]) die("usage: fmworld sources-status <world.json> <srcdir>");
     const rebuilt = compileWorld(pos[1]);
@@ -2021,6 +2090,7 @@ switch (cmd) {
   dict-new <file> --name NAME [--author A] [--desc D] [--tags t1,t2]
   dict-validate <file>                schema gate (same contract as world validate)
   dict-lint <file> [--strict]         quality warnings (substring keys, inert, regex)
+  srcdiff <world.json> [<srcdir>] [--strict]  src-vs-json divergence report
   kb-parity [--repair] [--strict] <world.json> [...]  shared-book keyword drift
                                    (report; --repair syncs via source + compile;
                                    non-gating unless --strict)

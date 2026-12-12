@@ -147,8 +147,17 @@ validation, and images are referenced by path (base64 stays out of the sources).
 ```
 fmworld split <file> <srcdir>            # bootstrap sources from an existing world
 fmworld compile <file> <srcdir>          # sources -> world json (validated, .bak)
-fmworld sources-status <file> <srcdir>   # drift check before committing
+fmworld sources-status <file> <srcdir>   # drift check before committing (binary gate)
+fmworld srcdiff <file> [<srcdir>]        # localize src-vs-json drift per node/field
 ```
+
+`sources-status` is the binary gate (exit 1 on any drift); `srcdiff` localizes
+it - which collection, entry, field, or order - and stays exit 0 unless
+`--strict`. Shared-book keyword drift ACROSS worlds is a different axis:
+`fmworld kb-parity <world.json> [...]` reports it (borrowed single-world
+entries listed separately, never auto-repaired) and `--repair` syncs the lagging
+world through the source tree + compile (validated, .bak); non-gating unless
+`--strict`.
 
 The source tree ships in the PUBLIC world repo beside the compiled JSON
 (`worlds/<world>/src/` + `worlds/<world>/build.yaml`); provenance sidecars
