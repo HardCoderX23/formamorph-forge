@@ -1,5 +1,5 @@
 ---
-name: formamorph-worlds
+name: formamorph-worldbuilder
 description: Build and tweak Formamorph (v3.3.0) story worlds — stats, traits, locations, entities, lorebooks, images. Use when creating, editing, or generating assets for a Formamorph world JSON.
 ---
 
@@ -11,7 +11,7 @@ from the Formamorph main menu). The schema is documented in
 All mechanical work goes through the CLI:
 
 ```
-node ~/.pi/agent/skills/formamorph-worlds/tools/fmworld.mjs <command> ...
+node ~/.pi/agent/skills/formamorph-worldbuilder/tools/fmworld.mjs <command> ...
 ```
 
 (abbreviate as `fmworld` below; it is executable, so `.../tools/fmworld.mjs` works

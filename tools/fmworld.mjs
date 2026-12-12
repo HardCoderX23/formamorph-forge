@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // fmworld — CLI for building and tweaking Formamorph (v3.3.0) world files.
-// Single world JSON is the source of truth; every mutating command validates
-// referential integrity after the change and keeps a rolling <file>.bak.
+// The world JSON is the compiled artifact; the YAML sources under
+// worlds/<world>/src/ are the authoring truth (owner ruling 2026-12-11,
+// source location per owner directive 2026-12-12). Every mutating command
+// validates referential integrity after the change and keeps a rolling
+// <file>.bak.
 // See ../reference/FORMAT.md for the schema and ../SKILL.md for usage.
 
 import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readdirSync, statSync } from "node:fs";

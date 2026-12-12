@@ -1,6 +1,6 @@
-# formamorph-worlds
+# formamorph-worldbuilder
 
-[![CI](https://github.com/HardCoderX23/formamorph-worlds/actions/workflows/ci.yml/badge.svg)](https://github.com/HardCoderX23/formamorph-worlds/actions/workflows/ci.yml)
+[![CI](https://github.com/HardCoderX23/formamorph-worldbuilder/actions/workflows/ci.yml/badge.svg)](https://github.com/HardCoderX23/formamorph-worldbuilder/actions/workflows/ci.yml)
 
 An agent skill + zero-dependency CLI for building and tweaking **Formamorph** story
 worlds — the `.json` world files imported into the [Formamorph](https://formamorph.ai/)
@@ -32,7 +32,7 @@ half-broken by a tool run.
 **As a pi agent skill** (the skill directory *is* the repo root):
 
 ```bash
-git clone https://github.com/HardCoderX23/formamorph-worlds.git ~/.pi/agent/skills/formamorph-worlds
+git clone https://github.com/HardCoderX23/formamorph-worldbuilder.git ~/.pi/agent/skills/formamorph-worldbuilder
 ```
 
 **As a plain CLI** (Node >= 18; one runtime dependency, `yaml`):
