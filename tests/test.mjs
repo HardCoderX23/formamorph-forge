@@ -1054,6 +1054,69 @@ test("sources-status: up to date, then recompile-needed, then drift", async () =
   assert.match(r.err, /drift/);
 });
 
+test("kb-parity strict gates and repair skips borrowed or sourceless worlds", () => {
+  const a = tmpWorld("World A");
+  const b = tmpWorld("World B");
+  const ja = a.w();
+  const jb = b.w();
+  ja.dictionaries = [{ id: "dict-x", name: "X", entries: [
+    { id: "e1", name: "E1", key: ["alpha", "beta"], value: "v" },
+    { id: "e2", name: "E2", key: ["gamma"], value: "w" },
+  ] }];
+  jb.dictionaries = [{ id: "dict-x", name: "X", entries: [
+    { id: "e1", name: "E1", key: ["alpha"], value: "v" },
+  ] }];
+  const fa = join(a.dir, "world-a.json");
+  const fb = join(b.dir, "world-b.json");
+  writeWorld(fa, ja);
+  writeWorld(fb, jb);
+  assert.equal(run("split", fa, join(a.dir, "src")).code, 0);
+  assert.equal(run("split", fb, join(b.dir, "src")).code, 0);
+  // negative: --strict turns drift into a failing gate
+  assert.equal(run("kb-parity", fa, fb, "--strict").code, 1);
+  // repair leaves borrowed entries alone (e2 stays world-a-only)
+  const rep = run("kb-parity", "--repair", fa, fb);
+  assert.equal(rep.code, 0);
+  const rb = JSON.parse(readFileSync(fb, "utf8"));
+  const ids = rb.dictionaries.find((d) => d.id === "dict-x").entries.map((e) => e.id);
+  assert.deepEqual(ids, ["e1"], "borrowed entry e2 not invented in world B");
+  // negative: a world without a source tree skips cleanly, no crash
+  rmSync(join(b.dir, "src"), { recursive: true, force: true });
+  const jb2 = JSON.parse(readFileSync(fb, "utf8"));
+  jb2.dictionaries[0].entries[0].key = ["alpha"];
+  writeWorld(fb, jb2);
+  const nosrc = run("kb-parity", "--repair", fa, fb);
+  assert.equal(nosrc.code, 0);
+  assert.match(nosrc.err, /repair: world-b\.json: no source file/);
+});
+
+test("srcdiff strict gates and reports order and membership drift", () => {
+  const { dir, file, w } = tmpWorld();
+  const j0 = w();
+  j0.locations.push({ ...structuredClone(j0.locations[0]), id: "loc-two", name: "Two", isStarting: false });
+  writeWorld(file, j0);
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  assert.equal(run("srcdiff", file).code, 0); // positive: in sync
+  // negative: json array order swapped against src order
+  const j = JSON.parse(readFileSync(file, "utf8"));
+  j.locations.reverse();
+  writeWorld(file, j);
+  let out = run("srcdiff", file).out;
+  assert.match(out, /diff: locations: order differs/);
+  assert.equal(run("srcdiff", file, "--strict").code, 1);
+  // negative: membership drift both directions
+  run("compile", file, srcdir); // restore json from src
+  const idx = YAML.parse(readFileSync(join(srcdir, "locations", "index.yaml"), "utf8"));
+  rmSync(join(srcdir, "locations", `${idx[1]}.yaml`), { force: true });
+  const idx2 = idx.filter((x, i) => i !== 1);
+  writeFileSync(join(srcdir, "locations", "index.yaml"), YAML.stringify(idx2, { lineWidth: 0 }));
+  let out2 = run("srcdiff", file).out;
+  assert.match(out2, new RegExp(`diff: locations/${idx[1]}: only in world json`));
+  // negative: missing source tree is a usage error, not a silent pass
+  assert.equal(run("srcdiff", file, join(dir, "nope")).code, 1);
+});
+
 test("split is idempotent", () => {
   const { dir, file } = worldWithMedia();
   const srcdir = join(dir, "src");
