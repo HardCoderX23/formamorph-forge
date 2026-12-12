@@ -381,7 +381,44 @@ test("lint flags dict keyword dups (warn), substring clusters and shared-kb pari
   ] }];
   writeWorld(file2, j2);
   out = run("lint", file, file2).out;
-  assert.match(out, /shared book dict-a: .*missing 2 keyword/);
+  // shared vocabulary = entries held by 2+ worlds; the world-2-only entry
+  // is borrowed, not drift
+  assert.match(out, /shared book dict-a: world.json missing 1 keyword/);
+  assert.match(out, /borrowed|present in/);
+});
+
+test("kb-parity reports drift and borrows, repairs via source + compile", () => {
+  const a = tmpWorld("World A");
+  const b = tmpWorld("World B");
+  const ja = a.w();
+  const jb = b.w();
+  ja.dictionaries = [{ id: "dict-x", name: "X", entries: [
+    { id: "e1", name: "E1", key: ["alpha", "beta"], value: "v" },
+    { id: "e2", name: "E2", key: ["gamma"], value: "w" },
+  ] }];
+  jb.dictionaries = [{ id: "dict-x", name: "X", entries: [
+    { id: "e1", name: "E1", key: ["alpha"], value: "v" },
+  ] }];
+  const fa = join(a.dir, "world-a.json");
+  const fb = join(b.dir, "world-b.json");
+  writeWorld(fa, ja);
+  writeWorld(fb, jb);
+  assert.equal(run("split", fa, join(a.dir, "src")).code, 0);
+  assert.equal(run("split", fb, join(b.dir, "src")).code, 0);
+  const rep = run("kb-parity", fa, fb);
+  assert.equal(rep.code, 0); // non-gating by default even with drift
+  assert.match(rep.out, /drift: dict-x: world-b\.json missing 1 keyword/);
+  assert.match(rep.out, /borrowed: dict-x\/e2 present in world-a\.json only/);
+  const fixed = run("kb-parity", "--repair", fa, fb);
+  assert.equal(fixed.code, 0);
+  assert.match(fixed.out, /repair: world-b\.json: dict-x\/e1 \+= 1 keyword/);
+  const rb = JSON.parse(readFileSync(fb, "utf8"));
+  const e1 = rb.dictionaries.find((d) => d.id === "dict-x").entries.find((e) => e.id === "e1");
+  assert.deepEqual([...e1.key].sort(), ["alpha", "beta"]);
+  const src = readFileSync(join(b.dir, "src", "dictionaries", "dict-x.yaml"), "utf8");
+  assert.ok(src.includes("beta"), "source yaml carries the synced keyword");
+  assert.equal(run("validate", fb).code, 0);
+  assert.match(run("kb-parity", fa, fb).out, /no shared-book drift/);
 });
 
 test("lint flags dangling trait group refs (world and entity scoped)", () => {

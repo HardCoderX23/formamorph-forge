@@ -16,6 +16,11 @@ import YAML from "yaml";
 
 const die = (msg) => { console.error("error: " + msg); process.exit(1); };
 
+// Flags that never take a value: without this set they would swallow a
+// following positional (kb-parity --repair <files> hit exactly that).
+const BOOL_FLAGS = new Set(["repair", "strict", "verbose", "fail-on-warns", "no-backup",
+  "append", "recursive", "keep-legacy", "use-regex", "case-sensitive"]);
+
 function parseArgs(argv) {
   const pos = [];
   const flags = {};
@@ -23,6 +28,10 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith("--")) {
       const key = a.slice(2);
+      if (BOOL_FLAGS.has(key)) {
+        flags[key] = true;
+        continue;
+      }
       if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
         (flags[key] ||= []).push(argv[++i]);
       } else flags[key] = true;
@@ -767,21 +776,103 @@ function dictKeyHygiene(worlds, warns, infos) {
   // shared-book parity: same book id in several worlds must keep the same
   // keyword set, else a sync drift silently drops triggers per world
   if (worlds.length > 1) {
-    const byBook = new Map();
-    worlds.forEach(({ name, w, file: f }) => {
-      for (const b of w.dictionaries || []) {
-        if (!byBook.has(b.id)) byBook.set(b.id, new Map());
-        byBook.get(b.id).set(f, { name, set: new Set((b.entries || []).flatMap((e) => e.key || [])) });
-      }
-    });
-    for (const [id, per] of byBook) {
-      if (per.size < 2) continue;
-      const union = new Set([...per.values()].flatMap((v) => [...v.set]));
-      for (const { name, set } of per.values()) {
-        const missing = [...union].filter((k) => !set.has(k));
-        if (missing.length) {
-          infos.push(`shared book ${id}: ${name} missing ${missing.length} keyword(s) vs union (${cap(missing, 8)}) - sync drift`);
+    for (const d of parityDrift(worlds)) {
+      for (const wd of d.worlds) {
+        if (wd.missing.length) {
+          infos.push(`shared book ${d.book}: ${wd.name} missing ${wd.missing.length} keyword(s) vs union (${cap(wd.missing, 8)}) - sync drift`);
         }
+      }
+      for (const en of d.borrowed) {
+        infos.push(`shared book ${d.book}: entry ${en.id} present in ${en.owners.join(", ")} only - borrowed, not drift`);
+      }
+    }
+  }
+}
+
+// Shared-book keyword parity: for every book id present in several worlds,
+// the keyword union and each world's missing list; entry-level detail feeds
+// `fmworld kb-parity --repair`. Borrowed entries (present in some worlds
+// only) are reported, never auto-repaired.
+function parityDrift(worlds) {
+  const books = new Map(); // book id -> Map(world file -> {name, entries: Map(entryId -> Set)})
+  for (const { name, w, file } of worlds) {
+    for (const b of w.dictionaries || []) {
+      if (!books.has(b.id)) books.set(b.id, new Map());
+      const per = new Map();
+      for (const e of b.entries || []) per.set(e.id, new Set(e.key || []));
+      books.get(b.id).set(file, { name, file, entries: per });
+    }
+  }
+  const out = [];
+  for (const [book, per] of books) {
+    if (per.size < 2) continue;
+    // keyed by PATH: two worlds may share a basename (tests do)
+    const holders = new Map(); // entryId -> Map(file -> {name, keys})
+    for (const { name, file, entries } of per.values()) {
+      for (const [id, keys] of entries) {
+        if (!holders.has(id)) holders.set(id, new Map());
+        holders.get(id).set(file, { name, keys });
+      }
+    }
+    // shared vocabulary = keywords of entries held by 2+ worlds; a borrowed
+    // entry (one world only) is per-world content, not drift
+    const shared = new Set();
+    for (const h of holders.values()) {
+      if (h.size < 2) continue;
+      for (const { keys } of h.values()) for (const k of keys) shared.add(k);
+    }
+    const worldList = [];
+    for (const { name, entries } of per.values()) {
+      const keys = new Set([...entries.values()].flatMap((s) => [...s]));
+      worldList.push({ name, keys, missing: [...shared].filter((k) => !keys.has(k)) });
+    }
+    const entries = [];
+    const borrowed = [];
+    for (const [id, h] of holders) {
+      if (h.size >= 2) {
+        entries.push({ id, union: new Set([...h.values()].flatMap((v) => [...v.keys])), holders: h });
+      } else {
+        borrowed.push({ id, owners: [...h.values()].map((v) => v.name) });
+      }
+    }
+    out.push({ book, worlds: worldList, entries, borrowed });
+  }
+  return out;
+}
+
+// Repair shared-book drift through the sanctioned writer: edit the SOURCE
+// yaml of the book in the lagging world, then recompile (validated, .bak).
+function repairParity(worlds, drift) {
+  for (const d of drift) {
+    for (const en of d.entries) {
+      if (en.holders.size < 2) continue; // borrowed entry: manual decision
+      for (const [file, { name, keys }] of en.holders) {
+        const missing = [...en.union].filter((k) => !keys.has(k));
+        if (!missing.length) continue;
+        const target = worlds.find((x) => x.file === file);
+        const srcdir = join(dirname(target.file), "src");
+        // split convention: folder collection <coll>/<node id>.yaml
+        const bookPath = join(srcdir, "dictionaries", `${d.book}.yaml`);
+        if (!existsSync(bookPath)) {
+          console.error(`repair: ${name}: no source file for book ${d.book} - skipped`);
+          continue;
+        }
+        const book = yamlRead(bookPath);
+        const entry = (book.entries || []).find((e) => e.id === en.id);
+        if (!entry) {
+          console.error(`repair: ${name}: entry ${en.id} missing in source - skipped`);
+          continue;
+        }
+        entry.key = [...(entry.key || []), ...missing];
+        writeFileSync(bookPath, yamlDump(book));
+        const world = compileWorld(srcdir);
+        const { errs } = validate(world);
+        if (errs.length) {
+          console.error(`repair: ${name}: recompiled world failed validation - NOT written:\n${errs.join("\n")}`);
+          continue;
+        }
+        saveWorld(target.file, world, { backup: true });
+        console.log(`repair: ${name}: ${d.book}/${en.id} += ${missing.length} keyword(s); recompiled + validated`);
       }
     }
   }
@@ -1809,6 +1900,28 @@ switch (cmd) {
   }
 
   // ---- world sources (split / compile / migrate / sources-status) ----
+  case "kb-parity": {
+    if (pos.length < 2) die("usage: fmworld kb-parity [--repair] [--strict] <world.json> [<world.json> ...]");
+    const worlds = pos.map((f) => ({ name: basename(f), file: f, w: loadWorld(f) }));
+    const drift = parityDrift(worlds);
+    let driftCount = 0;
+    for (const d of drift) {
+      for (const wd of d.worlds) {
+        if (!wd.missing.length) continue;
+        driftCount++;
+        console.log(`drift: ${d.book}: ${wd.name} missing ${wd.missing.length} keyword(s) vs union (${wd.missing.slice(0, 8).join(", ")}${wd.missing.length > 8 ? " ..." : ""})`);
+      }
+      for (const en of d.borrowed) {
+        console.log(`borrowed: ${d.book}/${en.id} present in ${en.owners.join(", ")} only - manual decision, not auto-repaired`);
+      }
+    }
+    if (!driftCount) console.log("kb-parity: no shared-book drift");
+    if (flags.repair) repairParity(worlds, drift);
+    // non-gating by default: drift reports without failing; --strict opts in
+    if (flags.strict && driftCount) process.exit(1);
+    break;
+  }
+
   case "split": {
     if (!pos[1]) die("usage: fmworld split <world.json> <srcdir>");
     const w = loadWorld(file);
@@ -1908,6 +2021,9 @@ switch (cmd) {
   dict-new <file> --name NAME [--author A] [--desc D] [--tags t1,t2]
   dict-validate <file>                schema gate (same contract as world validate)
   dict-lint <file> [--strict]         quality warnings (substring keys, inert, regex)
+  kb-parity [--repair] [--strict] <world.json> [...]  shared-book keyword drift
+                                   (report; --repair syncs via source + compile;
+                                   non-gating unless --strict)
   dict-add <file> --id --name --keys k1,k2 --value V [--position before|after]
             [--constant] [--secondary-keys a,b] [--use-regex] [--case-sensitive]
             [--match-whole-words] [--priority N] [--scan-depth N]
