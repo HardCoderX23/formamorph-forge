@@ -382,6 +382,26 @@ test("lint flags dangling trait group refs (world and entity scoped)", () => {
   assert.doesNotMatch(out, /not in world traitGroups|not in world or entity traitGroups/);
 });
 
+test("split normalizes raw-string data-URL image entries with a warning", () => {
+  const { dir, file } = tmpWorld();
+  run("embed", file, "--from", FIXTURES, "--map", "ent:pc-player=tiny.webp");
+  const j = JSON.parse(readFileSync(file, "utf8"));
+  const ent = j.entities.find((e) => Array.isArray(e.images) && e.images.length);
+  ent.images[0] = ent.images[0].data; // corrupt: raw-string data URL
+  writeWorld(file, j);
+  const srcdir = join(dir, "src");
+  const r = run("split", file, srcdir);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /raw data-URL/);
+  const y = readFileSync(join(srcdir, "entities", `${ent.id}.yaml`), "utf8");
+  assert.doesNotMatch(y, /data:image/);
+  assert.ok(y.includes(`images/${ent.id}-0.webp`), "path ref in source yaml");
+  const out = join(dir, "recompiled.json");
+  assert.equal(run("compile", out, srcdir).code, 0);
+  const rw = JSON.parse(readFileSync(out, "utf8"));
+  assert.ok(rw.entities.find((e) => e.id === ent.id).images[0].data.startsWith("data:image"));
+});
+
 test("lint --sources flags source-tree standard violations", () => {
   const { dir, file } = tmpWorld();
   run("embed", file, "--from", FIXTURES, "--map", "ent:pc-player=tiny.webp");

@@ -851,6 +851,12 @@ function splitWorld(w, srcdir) {
             const { data, ...extras } = img;
             return Object.keys(extras).length ? { src: rel, ...extras } : rel;
           }
+          if (isDataImage(img)) {
+            // raw-string data URLs are a corrupt compiled form; normalize to a
+            // path ref so sources never carry inline data URLs
+            console.error(`split: ${node.id} images[${j}] is a raw data-URL; normalized to path ref`);
+            return extractImageDataUrl(img, srcdir, `${node.id}-${j}`);
+          }
           return img;
         });
       }
