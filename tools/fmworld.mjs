@@ -711,7 +711,7 @@ function mutateDict(fn) {
 }
 
 // ---------- dictionary keyword hygiene (lint) ----------
-// The lint-invisible class Warden flags by hand: a dictionary entry's `key`
+// The lint-invisible class caught by manual review: a dictionary entry's `key`
 // list is keyword matching surface, so a keyword repeated inside one book
 // makes two entries compete for the same trigger (WARN), a keyword repeated
 // across books or a keyword that is a substring of another is visible noise
