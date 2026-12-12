@@ -5,10 +5,9 @@ into the single world JSON the app imports. This is the **authoring** layer; the
 compiled `<world>.json` remains the artifact the app consumes (and the thing
 `fmworld validate` gates).
 
-Owner ruling 2026-12-11 (`world-source-compile-tooling`, decisions D1–D6):
-YAML sources, hybrid granularity with folder organization, media referenced by
-path and inlined at compile, private source tree, compiled JSON stays the
-committed public artifact, drift-checked.
+Design: YAML sources, hybrid granularity with folder organization, media
+referenced by path and inlined at compile, source tree shipped in the public
+repo, compiled JSON stays the committed public artifact, drift-checked.
 
 ## The round-trip contract
 
@@ -111,8 +110,8 @@ order matches the original exactly.
 
 ## Privacy
 
-World sources carry the same content as the compiled world, so per owner directive
-2026-12-12 they ship in the SAME public repo: `worlds/<world>/src/` +
+World sources carry the same content as the compiled world, so they ship in the
+SAME public repo: `worlds/<world>/src/` +
 `worlds/<world>/build.yaml` (the compiled JSON lives beside them). The private
-provenance sidecars (`sources/<world>/sidecars/` in the work area) are the only
-part that stays private. The tooling itself is content-free.
+provenance sidecars in the work area are the only part that stays private. The
+tooling itself is content-free.

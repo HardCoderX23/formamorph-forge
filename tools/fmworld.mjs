@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // fmworld — CLI for building and tweaking Formamorph (v3.3.0) world files.
 // The world JSON is the compiled artifact; the YAML sources under
-// worlds/<world>/src/ are the authoring truth (owner ruling 2026-12-11,
-// source location per owner directive 2026-12-12). Every mutating command
+// worlds/<world>/src/ are the authoring truth. Every mutating command
 // validates referential integrity after the change and keeps a rolling
 // <file>.bak.
 // See ../reference/FORMAT.md for the schema and ../SKILL.md for usage.
@@ -712,11 +711,10 @@ function mutateDict(fn) {
 }
 
 // ---------- world sources (split / compile) ----------
-// Owner ruling 2026-12-11 (world-source-compile-tooling, D1-D6 all A): world
-// content is authored as small YAML source files under worlds/<world>/src/ and
-// compiled into the single world JSON the app imports. (Owner directive
-// 2026-12-12 moved the source tree from the private meta-repo sources/<world>/src/
-// into the public world repo; private provenance sidecars stay in the meta repo.) Round-trip gate:
+// World content is authored as small YAML source files under
+// worlds/<world>/src/ (public worlds repo) and compiled into the single world
+// JSON the app imports; provenance sidecars stay private to the work area.
+// Round-trip gate:
 // split -> compile reproduces the input world BYTE-IDENTICALLY. Media is
 // reference-by-path in the sources (base64 stays OUT of diffable files) and
 // inlined at compile via the embed flow. Key order is preserved everywhere
@@ -1272,7 +1270,7 @@ switch (cmd) {
       // app rule entity-missing-player-description (severity info): the
       // player-facing description is empty. Broader than the app's predicate
       // (which also requires a non-empty aiDescription); flagging all empties
-      // is the authoring-lint intent - the owner's panel missed these.
+      // is the authoring-lint intent (broader than the app's own panel).
       if (!(e.playerDescription || "").trim()) infos.push(`entity ${e.id} (${e.name}) has no playerDescription - the player-facing description is empty (app rule entity-missing-player-description)`);
       if (!e.customPersona) {
         const { places, presence } = entityPresence(w, e);

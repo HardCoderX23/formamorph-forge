@@ -293,7 +293,7 @@ with `fmworld validate` before importing.
 ## Embedded-readme standard (authoring)
 
 Every shipped world's two user-facing readmes - `worldOverview.readme` and
-`worldOverview.introReadme` - must (owner directive 2026-12-11):
+`worldOverview.introReadme` - must:
 
 1. **Both present.** No world ships without both readmes.
 2. **Arcadia-style format.** `## SECTION` headers with `- ` bullets; fixed
@@ -302,11 +302,11 @@ Every shipped world's two user-facing readmes - `worldOverview.readme` and
    then "Take a moment to create your character.".
 3. **REPOS section with public links.** Both readmes carry the public worlds
    repo link and the tooling repo link.
-4. **Evangelism CTA** (owner-locked template): "Enjoying this world? Star or
+4. **Evangelism CTA** (fixed template): "Enjoying this world? Star or
    fork the repos, share it, or author your own with the public tooling."
    Substituting the world name ("Enjoying Softlock? ...") is allowed.
 
-Plain-language clause (same owner directive): all user-facing strings -
+Plain-language clause: all user-facing strings -
 readmes, lead-ins, option/trait/origin names and descriptors, persona
 descriptions, element-gate labels - read the way people speak: no jargon or
 system-speak, no unexplained stat-mechanic vocabulary, no model names, no

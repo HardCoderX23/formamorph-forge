@@ -146,12 +146,14 @@ fmworld compile <file> <srcdir>          # sources -> world json (validated, .ba
 fmworld sources-status <file> <srcdir>   # drift check before committing
 ```
 
-Keep the source tree in a PRIVATE repo (it carries world content); the compiled
-JSON is the artifact that ships. Full format: `reference/SOURCE-FORMAT.md`.
+The source tree ships in the PUBLIC world repo beside the compiled JSON
+(`worlds/<world>/src/` + `worlds/<world>/build.yaml`); provenance sidecars
+stay private in the work area. Full format: `reference/SOURCE-FORMAT.md`.
 
 ### Hand-off
 
-After the last change: `fmworld validate <file> --verbose`, then tell the user the
+After the last change: `fmworld validate <file> --verbose`, then
+`fmworld lint <file> --fail-on-warns` (zero warnings), then tell the user the
 file path and that it imports from the Formamorph main menu. Note anything the user
 may want to tune in-app (names, thumbnails, tone of the systemPrompt).
 

@@ -3,8 +3,8 @@
 [![CI](https://github.com/HardCoderX23/formamorph-worldbuilder/actions/workflows/ci.yml/badge.svg)](https://github.com/HardCoderX23/formamorph-worldbuilder/actions/workflows/ci.yml)
 
 An agent skill + zero-dependency CLI for building and tweaking **Formamorph** story
-worlds — the `.json` world files imported into the [Formamorph](https://formamorph.ai/)
-AI text-RPG engine (world format v3.3.0).
+worlds — the `.json` world files imported into the Formamorph AI text-RPG engine
+(world format v3.3.0).
 
 Worlds are dense, interlinked JSON: stats with threshold descriptors, character-creation
 trait groups, nested locations with travel connections, entities, keyword-triggered
@@ -26,6 +26,11 @@ that file is a bug farm. This repo makes it mechanical instead:
 The CLI is the single mutation path: every command re-validates referential integrity
 after the change and keeps a rolling `<file>.bak`, so a world file can never be left
 half-broken by a tool run.
+
+Gates: `fmworld validate <world>.json` must be green for every world before
+handoff, and `fmworld lint <world>.json --fail-on-warns` must exit clean (zero
+warnings; `--strict` also fails on infos). Tooling changes land with the test
+suite: `npm test`.
 
 ## Install
 
@@ -115,7 +120,9 @@ CI runs the suite on Node 20 / 22 / 24 via GitHub Actions (`.github/workflows/ci
 
 ```
 SKILL.md               agent skill entry point (workflow + hard rules)
+CONTRIBUTING.md        branch/commit style, gates, privacy, authoring model
 reference/FORMAT.md    world format v3.3.0 reference, incl. reverse-engineered details
+reference/SOURCE-FORMAT.md  YAML source-tree format (split/compile contract)
 tools/fmworld.mjs      the CLI
 tests/                 node:test suite + fixtures
 .github/workflows/     CI
