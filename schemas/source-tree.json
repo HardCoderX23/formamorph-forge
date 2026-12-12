@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Formamorph world source tree (world.yaml manifest)",
+  "description": "Machine-readable encoding of the source-tree standards fmworld compiles against. Enforced natively by `fmworld lint <json> --sources <srcdir>` (zero-dep node checks mirroring this schema); style level lives in schemas/yamllint.yml. Structural depth (per-node required fields, referential integrity) stays in fmworld validate/compile, which are fail-closed. Standards: manifest values are path strings (or scalars); folder collections (locations, entities, dictionaries) carry an index.yaml whose order IS the array order; sources never carry base64 (media is referenced by path and inlined at compile); image entries in sources are path strings or {src, ...extras} (extras such as tags/usage/sourceSha ride through split/compile); compiled world JSON keeps data-first key order on image entries.",
+  "type": "object",
+  "required": ["id", "version", "worldOverview"],
+  "properties": {
+    "id": { "type": "string" },
+    "version": { "type": "string", "description": "world format version (3.3.0)" },
+    "worldOverview": { "type": "string", "description": "path to system/overview.yaml" },
+    "stats": { "type": "string" },
+    "statGroups": { "type": "string" },
+    "statUpdates": { "type": "string" },
+    "options": { "type": "string" },
+    "connections": { "type": "string" },
+    "traits": { "type": "string" },
+    "traitGroups": { "type": "string" },
+    "placeholders": { "type": "string" },
+    "placeholderGroups": { "type": "string" },
+    "entityGroups": { "type": "string" },
+    "locations": { "type": "string", "description": "folder collection; index.yaml order is the array order" },
+    "entities": { "type": "string", "description": "folder collection; index.yaml order is the array order" },
+    "dictionaries": { "type": "string", "description": "folder collection; index.yaml order is the array order" },
+    "formamorphKind": { "type": "string" },
+    "format": { "type": "string" },
+    "appVersion": { "type": "string" }
+  },
+  "additionalProperties": {
+    "type": "string",
+    "description": "any other manifest key must also be a path string or scalar"
+  },
+  "definitions": {
+    "index": {
+      "description": "<collection>/index.yaml",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "imageEntrySource": {
+      "description": "an images[] entry as authored in sources",
+      "oneOf": [
+        { "type": "string", "description": "path to the media file (images/<name>.webp)" },
+        {
+          "type": "object",
+          "required": ["src"],
+          "properties": { "src": { "type": "string" } },
+          "description": "path plus provenance extras (tags, usage, sourceSha, ...)"
+        }
+      ]
+    },
+    "imageEntryCompiled": {
+      "description": "the same entry after compile: data first, extras in source order",
+      "type": "object",
+      "required": ["data"],
+      "properties": { "data": { "type": "string", "pattern": "^data:image/" } }
+    }
+  }
+}

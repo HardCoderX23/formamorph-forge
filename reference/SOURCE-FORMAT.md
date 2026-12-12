@@ -115,3 +115,19 @@ SAME public repo: `worlds/<world>/src/` +
 `worlds/<world>/build.yaml` (the compiled JSON lives beside them). The private
 provenance sidecars in the work area are the only part that stays private. The
 tooling itself is content-free.
+## Schema files
+
+The standards above ship as machine-readable files in `schemas/`:
+
+- `schemas/yamllint.yml` - style level (yamllint config: 2-space indent,
+  indented sequences, no line-length ceiling for block-scalar prose, no
+  document-start marker, duplicate keys an error). Reference points: the
+  source-project config (block style only) and the maintainer's house configs.
+- `schemas/source-tree.json` - tree-level contract as JSON Schema: manifest
+  values are path strings or scalars, folder collections carry an index.yaml
+  whose order IS the array order, sources never carry base64, image entries
+  are path strings or `{src, ...extras}`.
+
+`fmworld lint <world.json> --sources <srcdir>` enforces the tree-level rules
+natively (zero deps, mirrors `schemas/source-tree.json`); CI runs yamllint with
+`schemas/yamllint.yml` over the repo's YAML.

@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, readdirSync, statSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -354,6 +354,29 @@ test("lint flags missing playerDescription and entity-less locations (app rule p
   assert.doesNotMatch(out2, /location loc-start \(Starting Location\) contains no entities/);
   // the playerDescription class is per-entity and survives the placement
   assert.match(out2, /info: entity pc-player \(Player\) has no playerDescription/);
+});
+
+test("lint --sources flags source-tree standard violations", () => {
+  const { dir, file } = tmpWorld();
+  run("embed", file, "--from", FIXTURES, "--map", "ent:pc-player=tiny.webp");
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  // clean tree: no source-tree warnings
+  const clean = run("lint", file, "--sources", srcdir).out;
+  assert.doesNotMatch(clean, /source-tree:/);
+  // corrupt 1: base64 inline in a source (media must be by path)
+  const ent = join(srcdir, "entities", "pc-player.yaml");
+  const y = YAML.parse(readFileSync(ent, "utf8"));
+  y.images[0] = { data: "data:image/webp;base64,AAAA" };
+  writeFileSync(ent, YAML.stringify(y, { lineWidth: 0 }));
+  assert.match(run("lint", file, "--sources", srcdir).out, /source-tree: .*base64/);
+  // corrupt 2: folder collection without index.yaml (array order is the standard)
+  rmSync(join(srcdir, "entities", "index.yaml"));
+  assert.match(run("lint", file, "--sources", srcdir).out, /source-tree: .*index\.yaml/);
+  // corrupt 3: manifest value that is not a path string
+  writeFileSync(join(srcdir, "world.yaml"),
+    YAML.stringify({ id: "x", version: "3.3.0", worldOverview: "system/overview.yaml", entities: { inline: true } }, { lineWidth: 0 }));
+  assert.match(run("lint", file, "--sources", srcdir).out, /source-tree: .*world\.yaml/);
 });
 
 test("lint flags alias shapes and unused placeholders", () => {

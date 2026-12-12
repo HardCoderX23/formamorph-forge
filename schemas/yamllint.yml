@@ -1,0 +1,27 @@
+# yamllint style standards for the YAML trees fmworld compiles against
+# (world sources under worlds/<world>/src/, plus repo-owned YAML).
+#
+# Reference points: the source-project yamllint config (block style only -
+# no flow braces/brackets) and the house configs in the maintainer's other
+# repos (2-space indent, indented sequences, document-start off). Rules are
+# set so fmworld's yamlDump output passes them untouched:
+#   - js-yaml dumps emit no "---" document-start marker
+#   - sequences are indented two spaces under their key
+#   - prose lives in block scalars, so no line-length ceiling
+#   - duplicate keys are silent data loss, so they are an error
+#   - block style only: the compile contract dumps block style and compile
+#     rejects flow-style sources; yamllint has no flow rule, so the
+#     structural guarantee lives in schemas/source-tree.json + fmworld
+extends: default
+
+rules:
+  line-length: disable
+  document-start: disable
+  indentation:
+    spaces: 2
+    indent-sequences: true
+  comments:
+    min-spaces-from-content: 1
+  key-duplicates: enable
+  truthy:
+    check-keys: false

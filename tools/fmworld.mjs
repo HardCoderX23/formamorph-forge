@@ -711,6 +711,50 @@ function mutateDict(fn) {
 }
 
 // ---------- world sources (split / compile) ----------
+// Source-tree standards (schemas/source-tree.json + schemas/yamllint.yml in
+// this repo): manifest values are path strings, folder collections carry an
+// index.yaml whose order IS the array order, and sources never carry base64.
+// `fmworld lint --sources <srcdir>` enforces them natively (zero deps).
+function sourceTreeIssues(sdir) {
+  const issues = [];
+  const manPath = join(sdir, "world.yaml");
+  if (!existsSync(manPath)) return [`source-tree: ${sdir} has no world.yaml - not a source tree`];
+  const man = yamlRead(manPath);
+  if (!man || typeof man !== "object" || Array.isArray(man)) {
+    issues.push("source-tree: world.yaml must be a mapping");
+    return issues;
+  }
+  for (const [key, ref] of Object.entries(man)) {
+    if (typeof ref !== "string") {
+      issues.push(`source-tree: world.yaml key "${key}" is not a path string - manifest values are paths or scalars`);
+    }
+  }
+  for (const coll of FOLDER_COLLECTIONS) {
+    const ref = man[coll];
+    if (typeof ref !== "string") continue;
+    const abs = join(sdir, ref);
+    if (!existsSync(abs) || !statSync(abs).isDirectory()) continue;
+    const idx = join(abs, "index.yaml");
+    if (!existsSync(idx)) {
+      issues.push(`source-tree: ${ref}/index.yaml missing - folder array order is the standard`);
+      continue;
+    }
+    const ids = yamlRead(idx);
+    if (!Array.isArray(ids) || ids.some((x) => typeof x !== "string")) {
+      issues.push(`source-tree: ${ref}/index.yaml must be a list of ids - array order is the standard`);
+    }
+  }
+  const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]);
+  for (const f of walk(sdir)) {
+    if (!/\.ya?ml$/.test(f)) continue;
+    if (/data:image\/[a-z]+;base64,/i.test(readFileSync(f, "utf8"))) {
+      issues.push(`source-tree: ${f.slice(sdir.length + 1)} carries base64 - media is referenced by path in sources`);
+    }
+  }
+  return issues;
+}
+
 // World content is authored as small YAML source files under
 // worlds/<world>/src/ (public worlds repo) and compiled into the single world
 // JSON the app imports; provenance sidecars stay private to the work area.
@@ -1442,6 +1486,10 @@ switch (cmd) {
       if (!n.imageTags) continue;
       if (tagSeen.has(n.imageTags)) warns.push(`duplicate imageTags on ${n.id} and ${tagSeen.get(n.imageTags)}`);
       else tagSeen.set(n.imageTags, n.id);
+    }
+    if (flags.sources) {
+      const sdir = typeof flags.sources === "string" ? flags.sources : flags.sources[0];
+      for (const m of sourceTreeIssues(sdir)) warns.push(m);
     }
     console.log(warns.length ? warns.map((x) => "warn: " + x).join("\n") : "lint: no warnings");
     for (const x of infos) console.log("info: " + x);
