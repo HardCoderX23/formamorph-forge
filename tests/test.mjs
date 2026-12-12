@@ -356,6 +356,34 @@ test("lint flags missing playerDescription and entity-less locations (app rule p
   assert.match(out2, /info: entity pc-player \(Player\) has no playerDescription/);
 });
 
+test("lint flags dict keyword dups (warn), substring clusters and shared-kb parity (info)", () => {
+  const { file, w } = tmpWorld();
+  const j = w();
+  j.dictionaries = [
+    { id: "dict-a", name: "A", entries: [
+      { id: "e1", name: "E1", key: ["facehugger", "collar"], value: "x" },
+      { id: "e2", name: "E2", key: ["facehugger", "collar holder"], value: "y" },
+    ] },
+    { id: "dict-b", name: "B", entries: [
+      { id: "e3", name: "E3", key: ["collar"], value: "z" },
+    ] },
+  ];
+  writeWorld(file, j);
+  let out = run("lint", file).out;
+  assert.match(out, /warn: .*keyword "facehugger" repeated inside book dict-a/);
+  assert.match(out, /info: .*substring cluster/);
+  assert.match(out, /info: .*keyword "collar" appears in 2 books/);
+  assert.doesNotMatch(out, /shared book/); // single file: no parity check
+  const { file: file2 } = tmpWorld("World Two");
+  const j2 = JSON.parse(readFileSync(file2, "utf8"));
+  j2.dictionaries = [{ id: "dict-a", name: "A", entries: [
+    { id: "e1", name: "E1", key: ["facehugger"], value: "x" },
+  ] }];
+  writeWorld(file2, j2);
+  out = run("lint", file, file2).out;
+  assert.match(out, /shared book dict-a: .*missing 2 keyword/);
+});
+
 test("lint flags dangling trait group refs (world and entity scoped)", () => {
   const { file, w } = tmpWorld();
   const j = w();

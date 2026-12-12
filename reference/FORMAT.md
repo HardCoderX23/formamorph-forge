@@ -234,8 +234,14 @@ UI; `fmworld dict-import-world` converts a world's embedded `dictionaries[]` int
   re-validate after the change and keep a rolling `<file>.bak`; `dict-validate` is the
   handoff gate; `dict-lint` mirrors the world dictionary rules (keyword-substring
   pairs, inert entries, invalid regexes, duplicate keywords across entries).
-- Keep dictionary files in a PRIVATE repo (they carry world-specific content); the
-  tooling is content-free and public.
+- `fmworld lint` (world level) runs dictionary keyword hygiene on top of that:
+  a keyword repeated inside one book is a warning (entries compete for the
+  trigger); cross-book repeats and same-book substring clusters are infos.
+  Giving `fmworld lint` several world files adds shared-kb parity infos (a
+  book id present in several worlds must keep the same keyword set - a
+  missing keyword is sync drift).
+- Dictionary files live with the world sources (`worlds/<world>/src/dictionaries`);
+  the tooling stays content-free and public.
 
 ## placeholders
 

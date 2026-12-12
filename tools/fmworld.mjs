@@ -710,6 +710,83 @@ function mutateDict(fn) {
   console.log("ok: " + basename(file) + " updated (backup at " + basename(file) + ".bak)");
 }
 
+// ---------- dictionary keyword hygiene (lint) ----------
+// The lint-invisible class Warden flags by hand: a dictionary entry's `key`
+// list is keyword matching surface, so a keyword repeated inside one book
+// makes two entries compete for the same trigger (WARN), a keyword repeated
+// across books or a keyword that is a substring of another is visible noise
+// (INFO), and a shared book (same id in several worlds, e.g. the synced
+// dict-kb) whose keyword sets drift across worlds loses parity (INFO, only
+// checked when lint is given several world files).
+function dictKeyHygiene(worlds, warns, infos) {
+  const cap = (list, n) => (list.length > n ? list.slice(0, n).join(", ") + ` ...+${list.length - n}` : list.join(", "));
+  worlds.forEach(({ name, w }) => {
+    const byKey = new Map(); // keyword -> [{book, ent}]
+    for (const b of w.dictionaries || []) {
+      for (const e of b.entries || []) {
+        for (const k of e.key || []) {
+          if (!byKey.has(k)) byKey.set(k, []);
+          byKey.get(k).push({ book: b.id, ent: e.id });
+        }
+      }
+    }
+    // exact duplicates: same book = competing entries (warn);
+    // across books = multi-book vocabulary overlap (info)
+    for (const [k, hits] of byKey) {
+      if (hits.length < 2) continue;
+      const books = new Set(hits.map((h) => h.book));
+      const where = hits.map((h) => `${h.book}/${h.ent}`).join(" + ");
+      if (books.size === 1) {
+        warns.push(`${name}: dict keyword "${k}" repeated inside book ${hits[0].book} (${where}) - entries compete for the trigger`);
+      } else {
+        infos.push(`${name}: dict keyword "${k}" appears in ${books.size} books (${where})`);
+      }
+    }
+    // substring clusters inside one book (matchWholeWords usually tames
+    // these; visible so authors can rename or accept deliberately)
+    const perBook = new Map();
+    for (const [k, hits] of byKey) {
+      const book = hits[0].book;
+      if (!perBook.has(book)) perBook.set(book, []);
+      perBook.get(book).push(k);
+    }
+    for (const [book, keys] of perBook) {
+      const pairs = [];
+      for (const a of keys) {
+        for (const b of keys) {
+          if (a !== b && a.length >= 5 && b.toLowerCase().includes(a.toLowerCase())) {
+            pairs.push(`${a}~${b}`);
+          }
+        }
+      }
+      if (pairs.length) {
+        infos.push(`${name}: book ${book} keyword substring cluster (${cap(pairs, 8)}) - rename or accept`);
+      }
+    }
+  });
+  // shared-book parity: same book id in several worlds must keep the same
+  // keyword set, else a sync drift silently drops triggers per world
+  if (worlds.length > 1) {
+    const byBook = new Map();
+    worlds.forEach(({ name, w, file: f }) => {
+      for (const b of w.dictionaries || []) {
+        if (!byBook.has(b.id)) byBook.set(b.id, new Map());
+        byBook.get(b.id).set(f, { name, set: new Set((b.entries || []).flatMap((e) => e.key || [])) });
+      }
+    });
+    for (const [id, per] of byBook) {
+      if (per.size < 2) continue;
+      const union = new Set([...per.values()].flatMap((v) => [...v.set]));
+      for (const { name, set } of per.values()) {
+        const missing = [...union].filter((k) => !set.has(k));
+        if (missing.length) {
+          infos.push(`shared book ${id}: ${name} missing ${missing.length} keyword(s) vs union (${cap(missing, 8)}) - sync drift`);
+        }
+      }
+    }
+  }
+}
+
 // ---------- world sources (split / compile) ----------
 // Source-tree standards (schemas/source-tree.json + schemas/yamllint.yml in
 // this repo): manifest values are path strings, folder collections carry an
@@ -1255,8 +1332,10 @@ switch (cmd) {
     break;
   }
   case "lint": {
-    const w = loadWorld(file);
+    const worlds = [file, ...pos.slice(1)].map((f) => ({ name: basename(f), file: f, w: loadWorld(f) }));
+    const w = worlds[0].w;
     const warns = [], infos = [];
+    dictKeyHygiene(worlds, warns, infos);
     const p = personaFirst(w);
     const personaOpts = (w.entities || []).filter((e) => e.persona === true && !e.customPersona);
     if (!personaDefault(w) && personaOpts.length) infos.push(`no default customPersona; ${personaOpts.length} playable persona option(s) - the player picks one at world entry`);
