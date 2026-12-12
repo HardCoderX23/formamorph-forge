@@ -22,6 +22,10 @@ command re-validates referential integrity after the change and keeps a rolling
 `<file>.bak`. Run `fmworld validate <file>` after every change and before handing a
 world to the user.
 
+Direct-write exception: for atomic multi-entity fixes where the per-change
+validate would roll back while sibling rows are still broken, a direct write
+followed by an immediate `fmworld validate` is the sanctioned fallback.
+
 ## Hard rules (learned the hard way)
 
 - **Descriptor thresholds are percents of the stat range, ascending**, and the runtime
