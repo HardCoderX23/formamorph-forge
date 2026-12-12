@@ -148,6 +148,15 @@ Images and thumbnails may be embedded `data:image/(webp|png|jpeg);base64,` URLs
 (bundled worlds), `{"mediaId": "m-..."}` library references, or http(s) URLs
 (downloaded community worlds). `fmworld validate` accepts all three shapes.
 
+Bulk per-world re-embed (wiring owner-approved plates into a world that has a
+source tree) is a fixed loop that per-world helper scripts in the work area
+implement: verify each raw carries NO metadata -> copy it to
+`<world>/src/images/<slot>.webp` -> repoint (or append) the node yaml
+`images:` entry for that slot -> refresh `gallery.yaml` -> `compile` +
+`validate` + `lint --fail-on-warns`. The compiled json is never hand-edited
+for wiring; the skill primitives (split/compile/embed/validate) plus those
+gates are the contract.
+
 ## Placeholder chips
 
 Prose (descriptions, hints, dictionary values, stat-update prompts, openings,
@@ -242,6 +251,19 @@ UI; `fmworld dict-import-world` converts a world's embedded `dictionaries[]` int
   missing keyword is sync drift).
 - Dictionary files live with the world sources (`worlds/<world>/src/dictionaries`);
   the tooling stays content-free and public.
+
+## Shared-book parity and src drift
+
+- `fmworld kb-parity <world.json> [...]` reports shared-book keyword drift
+  across worlds: drift = keywords of dictionary entries held by 2+ worlds;
+  entries present in only some worlds are *borrowed* - reported for a manual
+  decision, never auto-repaired. `--repair` syncs a lagging world through the
+  source tree (`src/dictionaries/<book>.yaml`) and recompiles (validated,
+  rolling `.bak`). Non-gating by default; `--strict` opts into exit 1.
+- `fmworld srcdiff <world.json> [<srcdir>]` localizes src-vs-json divergence
+  per collection, entry, field, and array order by recompiling the source
+  tree in memory and comparing to the on-disk json; `sources-status` remains
+  the binary gate. `--strict` opts into exit 1.
 
 ## placeholders
 

@@ -66,6 +66,8 @@ Before restructuring or deleting anything, run `fmworld refs <file> <selector>` 
 inbound references and `fmworld lint <file>` for quality warnings (thin descriptors,
 missing imageTags, isolated locations, thin lorebooks). After editing a world someone
 else also touched, `fmworld diff <old> <new>` gives a media-aware node-level change list.
+Source-tree drift: `fmworld srcdiff <file>`; shared-book keyword drift across
+worlds: `fmworld kb-parity <files...>` (both detailed in `reference/FORMAT.md`).
 
 ### Edit text safely
 
@@ -134,8 +136,12 @@ fmworld validate <file>
 
 `embed` converts png/jpg to webp (cwebp q80) and writes data-URLs into the world.
 By default it replaces a node's `images` array; `--append` pushes onto it instead —
-use append for staged variants and keep alternates in an on-disk gallery + manifest.
-Review generated portraits before embedding; keep alternates on disk.
+use append for staged variants; keep alternates in an on-disk gallery + manifest.
+Review generated portraits before embedding.
+Bulk per-world re-embed (owner-approved boards) runs a fixed strip-verify ->
+copy-to-src -> repoint-yaml -> gallery-refresh -> compile+validate+lint loop
+via a per-world helper script in the work area; never hand-edit the compiled
+json for wiring (contract: `reference/FORMAT.md`, "Media references").
 
 ### World sources (author as many files, compile to one)
 
