@@ -2028,6 +2028,29 @@ switch (cmd) {
     console.log(`ok: migrated ${basename(file)} -> ${pos[1]} (round-trip byte-identical, validated)`);
     break;
   }
+  case "stats": {
+    if (!pos.length) die("usage: fmworld stats <world.json> [...] [--yaml]");
+    const cols = ["world", "stats", "locations", "dict entries", "connections"];
+    const rows = pos.map((f) => {
+      const w = loadWorld(f);
+      return {
+        world: w.id || basename(f),
+        stats: allStats(w).length,
+        locations: (w.locations || []).length,
+        "dict entries": (w.dictionaries || []).reduce((n, b) => n + (b.entries || []).length, 0),
+        connections: (w.connections || []).length,
+      };
+    });
+    if (flags.yaml) {
+      console.log(YAML.stringify(rows, { lineWidth: 0 }));
+    } else {
+      console.log(`| ${cols.join(" | ")} |`);
+      console.log(`| ${cols.map(() => "---").join(" | ")} |`);
+      for (const r of rows) console.log(`| ${cols.map((c) => r[c]).join(" | ")} |`);
+    }
+    break;
+  }
+
   case "doctor": {
     // Toolchain health check: skill present, worlds validate, build.yaml
     // semvers well-formed, opt-in manifest files parse. GREEN/RED summary;
@@ -2181,6 +2204,7 @@ switch (cmd) {
   dict-validate <file>                schema gate (same contract as world validate)
   dict-lint <file> [--strict]         quality warnings (substring keys, inert, regex)
   srcdiff <world.json> [<srcdir>] [--strict]  src-vs-json divergence report
+  stats <world.json> [...] [--yaml]        per-world counts table for comparison docs
   doctor [--root DIR] [--manifests LIST]   toolchain health: GREEN/RED summary
   kb-parity [--repair] [--strict] <world.json> [...]  shared-book keyword drift
                                    (report; --repair syncs via source + compile;

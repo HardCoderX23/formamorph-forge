@@ -1117,6 +1117,39 @@ test("srcdiff strict gates and reports order and membership drift", () => {
   assert.equal(run("srcdiff", file, join(dir, "nope")).code, 1);
 });
 
+test("fmworld stats reports per-world counts as a table and yaml", () => {
+  const a = tmpWorld("World A");
+  const b = tmpWorld("World B");
+  const fa = join(a.dir, "world-a.json");
+  const fb = join(b.dir, "world-b.json");
+  writeWorld(fa, a.w());
+  writeWorld(fb, b.w());
+  const count = (f) => {
+    const w = JSON.parse(readFileSync(f, "utf8"));
+    const persona = (w.entities || []).find((e) => e.customPersona);
+    return {
+      id: w.id,
+      stats: (w.stats || []).length + (persona?.stats || []).length,
+      locations: (w.locations || []).length,
+      dict: (w.dictionaries || []).reduce((n, d) => n + (d.entries || []).length, 0),
+      connections: (w.connections || []).length,
+    };
+  };
+  const out = run("stats", fa, fb).out;
+  assert.match(out, /\| world \| stats \| locations \| dict entries \| connections \|/);
+  for (const f of [fa, fb]) {
+    const c = count(f);
+    const row = out.split("\n").find((l) => l.startsWith(`| ${c.id} |`));
+    assert.ok(row, `table row for ${c.id}`);
+    assert.equal(row, `| ${c.id} | ${c.stats} | ${c.locations} | ${c.dict} | ${c.connections} |`);
+  }
+  const yamlOut = run("stats", fa, "--yaml").out;
+  const rows = YAML.parse(yamlOut);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].world, count(fa).id);
+  assert.equal(rows[0]["dict entries"], count(fa).dict);
+});
+
 test("fmworld doctor reports GREEN on a healthy root and RED on broken parts", () => {
   const dir = mkdtempSync(join(tmpdir(), "fmw-doctor-"));
   const wdir = join(dir, "worlds", "softlock");
