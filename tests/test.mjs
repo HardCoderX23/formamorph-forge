@@ -989,12 +989,12 @@ test("split -> compile round-trips a media-bearing world byte-identically", () =
   assert.equal(readFileSync(out, "utf8"), original, "recompiled world must be byte-identical");
 });
 
-test("split/compile preserve extra image-entry provenance fields (tags/usage/sourceSha)", () => {
+test("split/compile preserve extra image-entry provenance fields (tags/usage)", () => {
   const { dir, file, w } = worldWithMedia();
   // attach provenance extras in compiled-json key order (data first)
   const j = w();
   const e = j.entities.find((x) => x.id === "pc-player");
-  e.images = e.images.map((im) => ({ data: im.data, tags: ["flat-cage"], usage: "identity", sourceSha: "abcd1234" }));
+  e.images = e.images.map((im) => ({ data: im.data, tags: ["flat-cage"], usage: "identity" }));
   writeFileSync(file, JSON.stringify(j, null, 2) + "\n");
   const original = readFileSync(file, "utf8");
   const srcdir = join(dir, "src");
@@ -1005,7 +1005,7 @@ test("split/compile preserve extra image-entry provenance fields (tags/usage/sou
   assert.equal(ent.images[0].src, "images/pc-player-0.webp");
   assert.deepEqual(ent.images[0].tags, ["flat-cage"]);
   assert.equal(ent.images[0].usage, "identity");
-  assert.equal(ent.images[0].sourceSha, "abcd1234");
+  assert.equal(ent.images[0].sourceSha, undefined);
   assert.ok(!("data" in ent.images[0]), "sources must not carry base64");
   const out = join(dir, "compiled.json");
   r = run("compile", out, srcdir);

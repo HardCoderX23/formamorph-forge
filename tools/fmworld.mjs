@@ -1086,7 +1086,7 @@ function splitWorld(w, srcdir) {
     arr.forEach((node, i) => {
       const nc = structuredClone(node);
       if (Array.isArray(nc.images)) {
-        // extra entry fields (tags/usage/sourceSha + future provenance) ride
+        // extra entry fields (tags/usage + future provenance) ride
         // through split as {src, ...extras}; bare entries stay bare paths
         nc.images = nc.images.map((img, j) => {
           if (img && typeof img === "object" && isDataImage(img.data)) {

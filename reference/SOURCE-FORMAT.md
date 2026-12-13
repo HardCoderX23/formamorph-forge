@@ -83,10 +83,16 @@ order matches the original exactly.
   (`images/thumbnail.webp`) or `null`. `compile` inlines each referenced file into
   the `data:image/webp;base64,...` URL the app expects.
 - **Extra entry fields ride through.** An image entry may carry provenance fields
-  beyond `data` (e.g. `tags`, `usage`, `sourceSha`). `split` keeps them as
+  beyond `data` (e.g. `tags`, `usage`). `split` keeps them as
   `{src: <path>, ...extras}` (no base64 in sources); `compile` re-inlines to
   `{data, ...extras}` in that key order, so `split -> compile` stays
   byte-identical and the fields survive the round trip.
+- **Sidecar sha contract (card V ruling, 2026-12-13).** The sidecar `sha256` is
+  the immutable GENERATION record: written once at generation, never refreshed,
+  never a ship gate. The json `images[]` carries NO `sourceSha` (dropped).
+  Mismatches between a sidecar sha and shipped bytes are expected (re-encode /
+  reroll between generation and embed); stale or historical pins stay as
+  history - there is no refresh pass and no mismatch gate.
 - **Array order is preserved** by `index.yaml` in each folder collection (world
   arrays are narrative-ordered, not alphabetical).
 
