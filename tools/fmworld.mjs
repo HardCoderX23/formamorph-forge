@@ -2029,17 +2029,30 @@ switch (cmd) {
     break;
   }
   case "stats": {
-    if (!pos.length) die("usage: fmworld stats <world.json> [...] [--yaml]");
-    const cols = ["world", "stats", "locations", "dict entries", "connections"];
+    if (!pos.length) die("usage: fmworld stats <world.json> [...] [--yaml] [--kb-book ID]");
+    const kb = f1(flags, "kb-book");
+    const cols = ["world", "stats", "persona stats", "locations", "connections",
+      "entities", "traits", "books", "dict entries"];
+    if (kb) cols.push(`${kb} entries`);
     const rows = pos.map((f) => {
       const w = loadWorld(f);
-      return {
+      const p = personaFirst(w);
+      const row = {
         world: w.id || basename(f),
-        stats: allStats(w).length,
+        stats: (w.stats || []).length,
+        "persona stats": (p?.stats || []).length,
         locations: (w.locations || []).length,
-        "dict entries": (w.dictionaries || []).reduce((n, b) => n + (b.entries || []).length, 0),
         connections: (w.connections || []).length,
+        entities: (w.entities || []).length,
+        traits: (w.traits || []).length,
+        books: (w.dictionaries || []).length,
+        "dict entries": (w.dictionaries || []).reduce((n, b) => n + (b.entries || []).length, 0),
       };
+      if (kb) {
+        const book = (w.dictionaries || []).find((b) => b.id === kb);
+        row[`${kb} entries`] = book ? (book.entries || []).length : 0;
+      }
+      return row;
     });
     if (flags.yaml) {
       console.log(YAML.stringify(rows, { lineWidth: 0 }));
@@ -2204,7 +2217,8 @@ switch (cmd) {
   dict-validate <file>                schema gate (same contract as world validate)
   dict-lint <file> [--strict]         quality warnings (substring keys, inert, regex)
   srcdiff <world.json> [<srcdir>] [--strict]  src-vs-json divergence report
-  stats <world.json> [...] [--yaml]        per-world counts table for comparison docs
+  stats <world.json> [...] [--yaml] [--kb-book ID]
+                                 per-world counts table for comparison docs
   doctor [--root DIR] [--manifests LIST]   toolchain health: GREEN/RED summary
   kb-parity [--repair] [--strict] <world.json> [...]  shared-book keyword drift
                                    (report; --repair syncs via source + compile;

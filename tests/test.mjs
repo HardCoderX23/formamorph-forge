@@ -1129,20 +1129,29 @@ test("fmworld stats reports per-world counts as a table and yaml", () => {
     const persona = (w.entities || []).find((e) => e.customPersona);
     return {
       id: w.id,
-      stats: (w.stats || []).length + (persona?.stats || []).length,
+      stats: (w.stats || []).length,
+      persona: (persona?.stats || []).length,
       locations: (w.locations || []).length,
-      dict: (w.dictionaries || []).reduce((n, d) => n + (d.entries || []).length, 0),
       connections: (w.connections || []).length,
+      entities: (w.entities || []).length,
+      traits: (w.traits || []).length,
+      books: (w.dictionaries || []).length,
+      dict: (w.dictionaries || []).reduce((n, d) => n + (d.entries || []).length, 0),
     };
   };
   const out = run("stats", fa, fb).out;
-  assert.match(out, /\| world \| stats \| locations \| dict entries \| connections \|/);
+  assert.match(out, /\| world \| stats \| persona stats \| locations \| connections \| entities \| traits \| books \| dict entries \|/);
   for (const f of [fa, fb]) {
     const c = count(f);
     const row = out.split("\n").find((l) => l.startsWith(`| ${c.id} |`));
     assert.ok(row, `table row for ${c.id}`);
-    assert.equal(row, `| ${c.id} | ${c.stats} | ${c.locations} | ${c.dict} | ${c.connections} |`);
+    assert.equal(row, `| ${c.id} | ${c.stats} | ${c.persona} | ${c.locations} | ${c.connections} | ${c.entities} | ${c.traits} | ${c.books} | ${c.dict} |`);
   }
+  // --kb-book adds a per-book column (missing book = 0)
+  const kbOut = run("stats", fa, "--kb-book", "dict-x").out;
+  assert.match(kbOut, /\| dict-x entries \|/);
+  const kbRow = kbOut.split("\n").find((l) => l.startsWith(`| ${count(fa).id} |`));
+  assert.ok(kbRow.endsWith("| 0 |"), "missing book counts zero");
   const yamlOut = run("stats", fa, "--yaml").out;
   const rows = YAML.parse(yamlOut);
   assert.equal(rows.length, 1);
