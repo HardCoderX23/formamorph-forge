@@ -15,8 +15,10 @@ on save): `version` · `worldOverview` · `stats` · `statGroups` · `locations`
 `connections` · `entities` · `entityGroups` · `traits` · `traitGroups` · `statUpdates` ·
 `dictionaries` · `placeholders` · `placeholderGroups` · `scripts` · `tools` · `items` ·
 `itemGroups` · `slots` · `bodies` · `placements` · `currencies` · `effects` ·
-`effectGroups` · `options` · (`id` optional). `fmworld validate` errors on a missing
-required field and warns on unknown top-level fields.
+`effectGroups` · `options` · (`id` optional), plus the app's export meta keys
+`formamorphKind` (`"world"`) · `format` · `appVersion` that every shipped world
+carries. `fmworld validate` errors on a missing required field and warns on
+unknown top-level fields (the meta keys above are known).
 
 ## worldOverview
 
