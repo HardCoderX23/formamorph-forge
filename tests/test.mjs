@@ -1,4 +1,5 @@
-// Tests for the fmworld CLI. Run with: node --test tests/
+// Tests for the fmworld CLI. Run with: node --test tests/test.mjs
+// (the file form; directory form is not runner-supported in this env)
 // Uses node:test (built in, Node >= 18). No dependencies.
 import test from "node:test";
 import assert from "node:assert/strict";

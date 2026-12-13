@@ -96,6 +96,11 @@ Both are flat id/name lists with optional `parentId` (tree) and `order` (display
   optional.
 - `fmworld lint` flags dangling `groupId`/`parentId` references and unknown
   `system` values; `fmworld validate` does not (group membership is editorial).
+- `fmworld lint` also checks **stamp drift**: when a sibling `build.yaml`
+  carries a `semver` but the json's `worldOverview.name` lacks that suffix,
+  the json is un-stamped compile output (compiles bypass the stamp). The
+  remedy is a sanctioned build that stamps the title - never hand-editing the
+  name.
 
 ## traits & traitGroups (character creation)
 
