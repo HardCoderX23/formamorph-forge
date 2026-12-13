@@ -1117,6 +1117,56 @@ test("srcdiff strict gates and reports order and membership drift", () => {
   assert.equal(run("srcdiff", file, join(dir, "nope")).code, 1);
 });
 
+test("error paths: malformed json, missing fields, empty books, broken refs fail clean", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fmw-edge-"));
+  const { file } = tmpWorld();
+  // 1. malformed json: clean error, no stack trace
+  const bad = join(dir, "bad.json");
+  writeFileSync(bad, "{ not json");
+  const r1 = run("validate", bad);
+  assert.equal(r1.code, 1);
+  assert.match(r1.err + r1.out, /invalid JSON/);
+  assert.ok(!/TypeError|at validate/.test(r1.err + r1.out), "no stack trace");
+  // 2. missing worldOverview: clean field errors, not a crash
+  const j = JSON.parse(readFileSync(file, "utf8"));
+  delete j.worldOverview;
+  const nowof = join(dir, "nowo.json");
+  writeFileSync(nowof, JSON.stringify(j, null, 2));
+  const r2 = run("validate", nowof);
+  assert.equal(r2.code, 1);
+  assert.match(r2.out + r2.err, /required top-level field missing: worldOverview/);
+  assert.ok(!/TypeError/.test(r2.err + r2.out), "no stack trace");
+  // 3. empty books: valid, counted zero, lint and parity stay clean
+  const j2 = JSON.parse(readFileSync(file, "utf8"));
+  j2.dictionaries = [{ id: "dict-e", name: "E", entries: [] }];
+  const eb = join(dir, "emptybook.json");
+  writeFileSync(eb, JSON.stringify(j2, null, 2));
+  assert.equal(run("validate", eb).code, 0);
+  assert.match(run("stats", eb).out, /\| 0 \|$/m);
+  const r4 = run("lint", eb);
+  assert.ok(!/TypeError/.test(r4.out + r4.err), "lint clean on empty book");
+  const j3 = JSON.parse(JSON.stringify(j2));
+  j3.id = "other-world";
+  const fb = join(dir, "wb.json");
+  writeFileSync(fb, JSON.stringify(j3, null, 2));
+  const r5 = run("kb-parity", eb, fb);
+  assert.equal(r5.code, 0);
+  assert.match(r5.out, /no shared-book drift/);
+  // 4. broken refs: connection, statUpdate stat, entity location
+  const j4 = JSON.parse(readFileSync(file, "utf8"));
+  j4.connections = [...(j4.connections || []), { id: "c-ghost", a: "loc-start", b: "loc-ghost" }];
+  j4.statUpdates = [...(j4.statUpdates || []), { id: "u-ghost", stats: ["stat-ghost"] }];
+  j4.entities[0].locations = [...(j4.entities[0].locations || []), "loc-ghost2"];
+  const br = join(dir, "broken.json");
+  writeFileSync(br, JSON.stringify(j4, null, 2));
+  const r6 = run("validate", br);
+  assert.equal(r6.code, 1);
+  assert.match(r6.out + r6.err, /connection c-ghost: b=loc-ghost is not a location/);
+  assert.match(r6.out + r6.err, /statUpdate u-ghost: unknown stat name "stat-ghost"/);
+  assert.match(r6.out + r6.err, /locations loc-ghost2 not found/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("fmworld stats reports per-world counts as a table and yaml", () => {
   const a = tmpWorld("World A");
   const b = tmpWorld("World B");

@@ -189,7 +189,7 @@ function resolve(w, sel) {
     }
     case "trait": return (p?.traits || []).find((t) => t.id === id) || die(`no trait ${id}`);
     case "group": return (p?.traitGroups || []).find((g) => g.id === id) || die(`no trait group ${id}`);
-    case "opening": return (w.worldOverview.openings || []).find((o) => o.id === id) || die(`no opening ${id}`);
+    case "opening": return (w.worldOverview?.openings || []).find((o) => o.id === id) || die(`no opening ${id}`);
     case "update": return (w.statUpdates || []).find((s) => s.id === id) || die(`no statUpdate ${id}`);
     case "conn": return (w.connections || []).find((c) => c.id === id) || die(`no connection ${id}`);
     case "placeholder": return (w.placeholders || []).find((p) => p.id === id) || die(`no placeholder ${id}`);
@@ -230,7 +230,7 @@ function validate(w, { verbose = false } = {}) {
   collect((w.dictionaries || []).flatMap((d) => d.entries || []), "dictEntry");
   collect(w.placeholders, "placeholder");
   collect((w.placeholders || []).flatMap((p) => p.values || []), "placeholderValue");
-  collect(w.worldOverview.openings, "opening");
+  collect(w.worldOverview?.openings || [], "opening");
   const dupes = ids.filter((v, i) => ids.indexOf(v) !== i);
   if (dupes.length) errs.push("duplicate ids: " + [...new Set(dupes)].join(", "));
 
@@ -333,6 +333,8 @@ function validate(w, { verbose = false } = {}) {
 
   const statNames = new Set(allStats(w).map((s) => s.name));
   for (const su of w.statUpdates || []) for (const n of su.stats || []) if (!statNames.has(n)) errs.push(`statUpdate ${su.id}: unknown stat name "${n}"`);
+  const locIdSet = new Set((w.locations || []).map((l) => l.id));
+  for (const e of w.entities || []) for (const id of e.locations || []) if (!locIdSet.has(id)) errs.push(`entity ${e.id}: locations ${id} not found`);
 
   for (const s of allStats(w)) {
     if (s.starting < s.min || s.starting > s.max) errs.push(`stat ${s.id}: starting ${s.starting} outside [${s.min}, ${s.max}]`);
@@ -348,10 +350,10 @@ function validate(w, { verbose = false } = {}) {
     }
   }
 
-  const opIds = new Set((w.worldOverview.openings || []).map((o) => o.id));
-  const ow = w.worldOverview.openingWeights || {};
+  const opIds = new Set((w.worldOverview?.openings || []).map((o) => o.id));
+  const ow = w.worldOverview?.openingWeights || {};
   for (const k of Object.keys(ow)) if (!opIds.has(k)) errs.push(`openingWeights: unknown opening ${k}`);
-  for (const o of w.worldOverview.openings || []) {
+  for (const o of w.worldOverview?.openings || []) {
     if (!(o.id in ow)) warns.push(`opening ${o.id}: missing weight (the app falls back to a default pick)`);
     if (o.kind && !["action", "narration"].includes(o.kind)) errs.push(`opening ${o.id}: kind must be action|narration`);
   }
@@ -363,7 +365,7 @@ function validate(w, { verbose = false } = {}) {
     if (ref && typeof ref === "object") return typeof ref.mediaId === "string" || mediaOk(ref.data);
     return false;
   };
-  if (w.worldOverview.thumbnail != null && !mediaOk(w.worldOverview.thumbnail)) errs.push("worldOverview.thumbnail is not a data:image URL, http(s) URL or mediaId reference");
+  if (w.worldOverview?.thumbnail != null && !mediaOk(w.worldOverview.thumbnail)) errs.push("worldOverview.thumbnail is not a data:image URL, http(s) URL or mediaId reference");
   for (const l of w.locations || []) for (const im of l.images || []) if (!mediaOk(im)) errs.push(`location ${l.id}: image is not a data:image URL, http(s) URL or mediaId reference`);
   for (const e of w.entities || []) for (const im of e.images || []) if (!mediaOk(im)) errs.push(`entity ${e.id}: image is not a data:image URL, http(s) URL or mediaId reference`);
 
@@ -378,8 +380,8 @@ function validate(w, { verbose = false } = {}) {
     console.log(`stats: ${(w.stats || []).length} world + ${(p?.stats || []).length} persona`);
     console.log(`locations: ${(w.locations || []).length} | entities: ${(w.entities || []).length} | connections: ${(w.connections || []).length}`);
     console.log(`dictionaries: ${(w.dictionaries || []).length} (${(w.dictionaries || []).map((d) => (d.entries || []).length).join("+")} entries)`);
-    console.log(`placeholders: ${(w.placeholders || []).length} | openings: ${(w.worldOverview.openings || []).length} | statUpdates: ${(w.statUpdates || []).length}`);
-    const nImg = (w.locations || []).filter((l) => l.images?.length).length + (w.entities || []).filter((e) => e.images?.length).length + (w.worldOverview.thumbnail ? 1 : 0);
+    console.log(`placeholders: ${(w.placeholders || []).length} | openings: ${(w.worldOverview?.openings || []).length} | statUpdates: ${(w.statUpdates || []).length}`);
+    const nImg = (w.locations || []).filter((l) => l.images?.length).length + (w.entities || []).filter((e) => e.images?.length).length + (w.worldOverview?.thumbnail ? 1 : 0);
     console.log(`embedded media: ${nImg}`);
   }
   return { errs, warns };
@@ -408,10 +410,10 @@ function yaml(obj, indent = 0) {
 function summary(w) {
   const p = personaFirst(w);
   const s = {
-    world: w.worldOverview.name,
+    world: w.worldOverview?.name,
     version: w.version,
-    author: w.worldOverview.author || null,
-    tags: w.worldOverview.tags || [],
+    author: w.worldOverview?.author || null,
+    tags: w.worldOverview?.tags || [],
     stats: {
       world: (w.stats || []).map((x) => `${x.name} [${x.min}-${x.max}] start=${x.starting}${x.hidden ? " (hidden)" : ""} (${(x.descriptors || []).length} descriptors)`),
       persona: (p?.stats || []).map((x) => `${x.name} [${x.min}-${x.max}] start=${x.starting}${x.hidden ? " (hidden)" : ""} (${(x.descriptors || []).length} descriptors)`),
@@ -421,10 +423,10 @@ function summary(w) {
     entities: (w.entities || []).map((e) => `${e.name}${e.customPersona ? " [player]" : e.persona === true ? " [persona option]" : ""}${e.images?.length ? " [img]" : ""}`),
     dictionaries: (w.dictionaries || []).map((d) => `${d.name}: ${(d.entries || []).filter((e) => e.constant).length} constant + ${(d.entries || []).filter((e) => !e.constant).length} keyed`),
     placeholders: (w.placeholders || []).map((x) => `${x.name} (${(x.values || []).length})`),
-    openings: (w.worldOverview.openings || []).map((o) => `${o.id} [${o.kind}] w=${w.worldOverview.openingWeights?.[o.id]}`),
+    openings: (w.worldOverview?.openings || []).map((o) => `${o.id} [${o.kind}] w=${w.worldOverview.openingWeights?.[o.id]}`),
     statUpdates: (w.statUpdates || []).map((x) => x.id),
     media: {
-      thumbnail: !!w.worldOverview.thumbnail,
+      thumbnail: !!w.worldOverview?.thumbnail,
       locations: (w.locations || []).filter((l) => l.images?.length).length,
       entities: (w.entities || []).filter((e) => e.images?.length).length,
     },
@@ -529,7 +531,7 @@ async function genImages(w, flags) {
     else die("unknown target key: " + key);
     let prompt = prompts[key];
     if (!prompt) {
-      if (key === "thumbnail") prompt = (w.worldOverview.description || "").split(". ")[0] + ". world key art";
+      if (key === "thumbnail") prompt = (w.worldOverview?.description || "").split(". ")[0] + ". world key art";
       else prompt = (resolve(w, key).imageTags || resolve(w, key).name);
     }
     prompt += d.style;
@@ -599,7 +601,10 @@ function embedImages(w, flags) {
     }
     if (!src.endsWith(".webp")) die("embed expects .webp or convertible png/jpg: " + src);
     const url = "data:image/webp;base64," + readFileSync(src).toString("base64");
-    if (key === "thumbnail") w.worldOverview.thumbnail = url;
+    if (key === "thumbnail") {
+      if (!w.worldOverview) die("world has no worldOverview - fix it before embedding");
+      w.worldOverview.thumbnail = url;
+    }
     else if (key.startsWith("loc:")) { const l = resolve(w, key); if (flags.append) (l.images ||= []).push({ data: url }); else l.images = [{ data: url }]; }
     else if (key.startsWith("ent:")) { const e = resolve(w, key); if (flags.append) (e.images ||= []).push({ data: url }); else e.images = [{ data: url }]; }
     else die("unknown embed key: " + key);
@@ -1305,6 +1310,7 @@ switch (cmd) {
   case "add-opening": {
     mutate((w) => {
       const id = f1(flags, "id") || slug(f1(flags, "text") || die("--text required")).slice(0, 40);
+      if (!w.worldOverview) die("world has no worldOverview - fix it before adding openings");
       (w.worldOverview.openings ||= []).push({ id, kind: f1(flags, "kind") || "narration", text: f1(flags, "text") || die("--text required") });
       (w.worldOverview.openingWeights ||= {})[id] = Number(f1(flags, "weight") ?? 1);
     });
@@ -1395,8 +1401,8 @@ switch (cmd) {
       } else if (kind === "entry") {
         for (const d of w.dictionaries || []) d.entries = (d.entries || []).filter((e) => e.id !== id);
       } else if (kind === "opening") {
-        w.worldOverview.openings = (w.worldOverview.openings || []).filter((o) => o.id !== id);
-        delete (w.worldOverview.openingWeights || {})[id];
+        w.worldOverview.openings = (w.worldOverview?.openings || []).filter((o) => o.id !== id);
+        delete (w.worldOverview?.openingWeights || {})[id];
       } else if (kind === "update") {
         w.statUpdates = (w.statUpdates || []).filter((s) => s.id !== id);
       } else if (kind === "placeholder") {
@@ -1652,7 +1658,7 @@ switch (cmd) {
     // weather: only the app's known kinds are allowed
     const wx = w.worldOverview.weather;
     if (wx && typeof wx === "object") {
-      const bad = [wx.defaultWeather, ...(w.worldOverview.openings || []).map((o) => o.weather)].filter((x) => x && !WEATHER_KINDS.includes(x));
+      const bad = [wx.defaultWeather, ...(w.worldOverview?.openings || []).map((o) => o.weather)].filter((x) => x && !WEATHER_KINDS.includes(x));
       if (bad.length) warns.push(`weather: unknown kind(s) ${[...new Set(bad)].join(", ")} (allowed: ${WEATHER_KINDS.join(", ")})`);
     }
     // placeholder chips in prose must reference existing placeholders (app rule chip-unknown-placeholder);
@@ -1692,7 +1698,7 @@ switch (cmd) {
     }
     const chipTexts = [
       w.worldOverview.systemPrompt, w.worldOverview.description, w.worldOverview.readme, w.worldOverview.introReadme,
-      ...(w.worldOverview.openings || []).map((o) => o.text),
+      ...(w.worldOverview?.openings || []).map((o) => o.text),
       ...(w.locations || []).flatMap((l) => [l.playerDescription, l.aiDescription, l.aiSummary]),
       ...(w.entities || []).flatMap((e) => [e.playerDescription, e.aiDescription, e.aiSummary]),
       ...(w.connections || []).flatMap((c) => [c.aToB?.hint, c.bToA?.hint]),
