@@ -38,9 +38,9 @@ Before any handoff or merge:
   shipping artifact; the source tree is the authoring truth. The round trip
   is byte-identical and compile is fail-closed: invalid sources never write.
   Contract details: `reference/SOURCE-FORMAT.md`.
-- Image entries may carry provenance extras (`tags`, `usage`); `sourceSha` is
-  dropped from the json contract (card V ruling): the sidecar `sha256` is the
-  generation-time record - historical, never refreshed, never a ship gate.
+- Image entries may carry provenance extras (`tags`, `usage`); the sidecar sha
+  contract (generation-time record, never a ship gate; json images carry no
+  `sourceSha`) is stated once in `reference/SOURCE-FORMAT.md`.
   split and compile preserve them.
 - Media is referenced by path in sources and inlined at compile; sources
   never carry base64.

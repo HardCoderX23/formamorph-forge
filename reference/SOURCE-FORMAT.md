@@ -87,7 +87,7 @@ order matches the original exactly.
   `{src: <path>, ...extras}` (no base64 in sources); `compile` re-inlines to
   `{data, ...extras}` in that key order, so `split -> compile` stays
   byte-identical and the fields survive the round trip.
-- **Sidecar sha contract (card V ruling, 2026-12-13).** The sidecar `sha256` is
+- **Sidecar sha contract.** The sidecar `sha256` is
   the immutable GENERATION record: written once at generation, never refreshed,
   never a ship gate. The json `images[]` carries NO `sourceSha` (dropped).
   Mismatches between a sidecar sha and shipped bytes are expected (re-encode /
