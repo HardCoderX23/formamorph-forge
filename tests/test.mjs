@@ -1132,6 +1132,12 @@ test("fmworld doctor reports GREEN on a healthy root and RED on broken parts", (
   assert.equal(green.code, 0);
   assert.match(green.out, /doctor: GREEN/);
   assert.match(green.out, /manifest parses: a-manifest\.yaml/);
+  // --worlds overrides the layout (worlds repo checkout: world dirs at root)
+  const empty = mkdtempSync(join(tmpdir(), "fmw-doctor2-"));
+  const alt = run("doctor", "--root", empty, "--worlds", join(dir, "worlds"), "--manifests", mdir);
+  assert.equal(alt.code, 0);
+  assert.match(alt.out, /doctor: GREEN/);
+  rmSync(empty, { recursive: true, force: true });
   // negative: malformed semver
   writeFileSync(join(wdir, "build.yaml"), "semver: one-point-oh\nalpha: false\ntitle: \"x {semver}\"\n");
   const semverBad = run("doctor", "--root", dir);

@@ -2039,7 +2039,10 @@ switch (cmd) {
     const self = fileURLToPath(import.meta.url);
     if (existsSync(self)) ok(`skill present: ${basename(self)}`);
     else bad("skill file missing");
-    const wroot = join(root, "worlds");
+    // --worlds overrides the default <root>/worlds layout (the worlds repo
+    // checkout puts world dirs at its own root)
+    const wp = f1(flags, "worlds");
+    const wroot = wp ? (isAbsolute(wp) ? wp : join(root, wp)) : join(root, "worlds");
     const worldFiles = existsSync(wroot)
       ? readdirSync(wroot, { withFileTypes: true })
           .filter((d) => d.isDirectory())
