@@ -328,6 +328,24 @@ test("lint flags thin structure without failing", () => {
   assert.equal(run("lint", file, "--strict").code, 1);
 });
 
+test("lint flags stamp drift when build.yaml semver is missing from the name", () => {
+  const { dir, file, w } = tmpWorld("Drift World");
+  const obj = w();
+  obj.worldOverview.name = "Drift World";
+  writeWorld(file, obj);
+  writeFileSync(join(dir, "build.yaml"), "semver: 0.0.2\nalpha: true\n");
+  const r = run("lint", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /stamp drift: build\.yaml semver 0\.0\.2 but worldOverview\.name lacks the 0\.0\.2 suffix/);
+  // a stamped name clears the drift warning
+  obj.worldOverview.name = "Drift World 0.0.2";
+  writeWorld(file, obj);
+  assert.ok(!/stamp drift/.test(run("lint", file).out));
+  // no build.yaml beside the json: no drift warning at all
+  rmSync(join(dir, "build.yaml"));
+  assert.ok(!/stamp drift/.test(run("lint", file).out));
+});
+
 test("lint --fail-on-warns fails on warnings but not on infos alone", () => {
   const { file } = tmpWorld();
   // scaffold carries warnings (missing imageTags etc.) and no infos-only world

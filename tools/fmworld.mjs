@@ -1503,6 +1503,19 @@ switch (cmd) {
     const w = worlds[0].w;
     const warns = [], infos = [];
     dictKeyHygiene(worlds, warns, infos);
+    // stamp drift: build.yaml carries a semver but the shipped displayed name
+    // lacks the suffix (compile-from-src waves bypass the stamp; the policy in
+    // build-semver.md owns the remedy: the owner-sanctioned build stamps).
+    {
+      const byPath = join(dirname(file), "build.yaml");
+      if (existsSync(byPath)) {
+        const m = /(^|\n)\s*semver:\s*["']?(\d+\.\d+\.\d+)["']?/.exec(readFileSync(byPath, "utf8"));
+        const name = ((w.worldOverview && w.worldOverview.name) || "").trim();
+        if (m && !name.endsWith(m[2])) {
+          warns.push(`stamp drift: build.yaml semver ${m[2]} but worldOverview.name lacks the ${m[2]} suffix - the json is un-stamped compile output; run the owner-sanctioned build (just release ${basename(dirname(file))}) to stamp`);
+        }
+      }
+    }
     const p = personaFirst(w);
     const personaOpts = (w.entities || []).filter((e) => e.persona === true && !e.customPersona);
     if (!personaDefault(w) && personaOpts.length) infos.push(`no default customPersona; ${personaOpts.length} playable persona option(s) - the player picks one at world entry`);
