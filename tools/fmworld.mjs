@@ -18,7 +18,7 @@ const die = (msg) => { console.error("error: " + msg); process.exit(1); };
 
 // Flags that never take a value: without this set they would swallow a
 // following positional (kb-parity --repair <files> hit exactly that).
-const BOOL_FLAGS = new Set(["repair", "strict", "verbose", "fail-on-warns", "no-backup",
+const BOOL_FLAGS = new Set(["repair", "strict", "verbose", "fail-on-warns", "no-backup", "per-book",
   "append", "recursive", "keep-legacy", "use-regex", "case-sensitive"]);
 
 function parseArgs(argv) {
@@ -2061,6 +2061,22 @@ switch (cmd) {
       console.log(`| ${cols.map(() => "---").join(" | ")} |`);
       for (const r of rows) console.log(`| ${cols.map((c) => r[c]).join(" | ")} |`);
     }
+    // --per-book: one row per dictionary book (mechanics-prose counts)
+    if (flags["per-book"]) {
+      const bookRows = pos.flatMap((f) => {
+        const w = loadWorld(f);
+        return (w.dictionaries || []).map((b) => ({
+          world: w.id || basename(f), book: b.id, entries: (b.entries || []).length,
+        }));
+      });
+      if (flags.yaml) {
+        console.log(YAML.stringify(bookRows, { lineWidth: 0 }));
+      } else {
+        console.log("| world | book | entries |");
+        console.log("| --- | --- | --- |");
+        for (const r of bookRows) console.log(`| ${r.world} | ${r.book} | ${r.entries} |`);
+      }
+    }
     break;
   }
 
@@ -2217,8 +2233,9 @@ switch (cmd) {
   dict-validate <file>                schema gate (same contract as world validate)
   dict-lint <file> [--strict]         quality warnings (substring keys, inert, regex)
   srcdiff <world.json> [<srcdir>] [--strict]  src-vs-json divergence report
-  stats <world.json> [...] [--yaml] [--kb-book ID]
-                                 per-world counts table for comparison docs
+  stats <world.json> [...] [--yaml] [--kb-book ID] [--per-book]
+                                 per-world counts table (+ per-book rows with
+                                 --per-book) for comparison docs
   doctor [--root DIR] [--manifests LIST]   toolchain health: GREEN/RED summary
   kb-parity [--repair] [--strict] <world.json> [...]  shared-book keyword drift
                                    (report; --repair syncs via source + compile;

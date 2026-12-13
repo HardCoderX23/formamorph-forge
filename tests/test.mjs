@@ -1157,6 +1157,17 @@ test("fmworld stats reports per-world counts as a table and yaml", () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].world, count(fa).id);
   assert.equal(rows[0]["dict entries"], count(fa).dict);
+  // --per-book: one row per dictionary book, in order
+  const wa = JSON.parse(readFileSync(fa, "utf8"));
+  const pbOut = run("stats", fa, "--per-book").out;
+  const pbIdx = pbOut.indexOf("| world | book | entries |");
+  assert.ok(pbIdx >= 0, "per-book table present");
+  const pbRows = pbOut.slice(pbIdx).split("\n")
+    .filter((l) => l.startsWith("| ") && !l.startsWith("| ---") && !l.startsWith("| world "));
+  assert.equal(pbRows.length, (wa.dictionaries || []).length);
+  (wa.dictionaries || []).forEach((b, i) => {
+    assert.equal(pbRows[i], `| ${wa.id} | ${b.id} | ${(b.entries || []).length} |`);
+  });
 });
 
 test("fmworld doctor reports GREEN on a healthy root and RED on broken parts", () => {
