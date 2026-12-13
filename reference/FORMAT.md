@@ -134,7 +134,11 @@ imageTags, sound, model, aliases[], customPersona?, vrmPick?, stats?, traits?,
 traitGroups?, routines?, locations?, onMap?, knownIn?, knownInPlaces?, quoteColor?, pronouns?}`
 
 - `type` is a free-form label (`Person`, `Organization`, `AI`, `Creature`, …).
-- `kind` ∈ `generic` | `unique`.
+- `kind` ∈ `generic` | `unique`; the field may also be absent (the placement
+  model treats a missing kind as generic). `customPersona: true` is the player
+  marker - a flag, not a kind. `persona` is NOT a valid kind: an entity
+  carrying `kind: "persona"` is an authoring anomaly to correct to `unique`,
+  not a schema value.
 - `customPersona: true` marks the player entity (exactly one). `vrmPick:
   {kind: "default"}` binds the bundled 3D avatar.
 - `aiDescription` may use the `{{char}}` macro (replaced by the entity's name).
