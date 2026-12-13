@@ -16,8 +16,9 @@ on save): `version` · `worldOverview` · `stats` · `statGroups` · `locations`
 `dictionaries` · `placeholders` · `placeholderGroups` · `scripts` · `tools` · `items` ·
 `itemGroups` · `slots` · `bodies` · `placements` · `currencies` · `effects` ·
 `effectGroups` · `options` · (`id` optional), plus the app's export meta keys
-`formamorphKind` (`"world"`) · `format` · `appVersion` that every shipped world
-carries. `fmworld validate` errors on a missing required field and warns on
+`formamorphKind` (`"world"`) · `format` · `appVersion`, which the app writes
+on export (optional - not among the six required fields; tooling-authored
+worlds may lack them). `fmworld validate` errors on a missing required field and warns on
 unknown top-level fields (the meta keys above are known).
 
 ## worldOverview
@@ -134,8 +135,12 @@ imageTags, sound, model, aliases[], customPersona?, vrmPick?, stats?, traits?,
 traitGroups?, routines?, locations?, onMap?, knownIn?, knownInPlaces?, quoteColor?, pronouns?}`
 
 - `type` is a free-form label (`Person`, `Organization`, `AI`, `Creature`, …).
-- `kind` ∈ `generic` | `unique`; the field may also be absent (the placement
-  model treats a missing kind as generic). `customPersona: true` is the player
+- `kind` ∈ `generic` | `unique`. The field may also be absent - the app leaves
+  kind empty for the Persona-Only entity, the Custom Persona, and entities with
+  no locations; `generic` is a distinct kind (runs every Start at once, with
+  `routines` documented only alongside a kind), and a MISSING kind routes
+  through the locations-array branch of the placement model, not the generic
+  one. `customPersona: true` is the player
   marker - a flag, not a kind. `persona` is NOT a valid kind: an entity
   carrying `kind: "persona"` is an authoring anomaly to correct to `unique`,
   not a schema value.
