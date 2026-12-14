@@ -173,6 +173,17 @@ implement: verify each raw carries NO metadata -> copy it to
 for wiring; the skill primitives (split/compile/embed/validate) plus those
 gates are the contract.
 
+## gallery.yaml
+
+The per-world image inventory: slot entries pointing at image files, with
+display notes. It lives beside the world json and is refreshed by the wiring
+loop above.
+
+Line length: keep gallery.yaml lines ≤81 characters (repo prose convention).
+Wrap long notes with YAML folded block scalars (`note: >-` plus indented
+continuation lines ≤81 chars) — they parse back to the original single-line
+value. Wrap comment headers at 81 chars.
+
 ## Placeholder chips
 
 Prose (descriptions, hints, dictionary values, stat-update prompts, openings,
