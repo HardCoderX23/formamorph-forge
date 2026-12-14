@@ -67,7 +67,7 @@ to re-split.
 Group pick bounds (`minPicks`/`maxPicks`) and the `isDefault` checks count
 traits from BOTH placements - the persona's own traits and world-level
 `traits` - so a world may keep its creation picks at the world level (the
-vmains shape) without tripping the bounds gate.
+vmaids shape) without tripping the bounds gate.
 
 ## Source tree layout
 
