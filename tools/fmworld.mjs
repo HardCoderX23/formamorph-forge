@@ -897,6 +897,197 @@ function pinStaticScan(w) {
   return { errs, warns };
 }
 
+// ---------- trait gate analysis (static subset) ----------
+// Static analysis of trait gates (`requires` rows on world + entity traits).
+// Findings carry the upstream Formamorph bench rule id. Upstream errors are
+// validate errors (trait-group-min-unreachable, trait-group-defaults-below-min,
+// trait-requirement-never-unlockable); upstream warnings are lint warnings
+// (trait-requirement-row-never-holds, trait-requirement-global-same-owner,
+// trait-gate-reads-own-stat, trait-group-always-on-over-max).
+// STATIC APPROXIMATIONS (documented): no opensTogether rival search, no
+// persona/settlement simulation, owner resolution by scope membership (a stat
+// condition matches a stat by id or name). The cycle/unstable/unresolved
+// remainder needs play-order semantics and is a follow-on unit.
+
+// Every trait carrying a `requires` gate, with its owning entity (null = world).
+function gatedTraits(w) {
+  const out = [];
+  for (const t of w.traits || []) out.push({ trait: t, ownerId: null });
+  for (const e of w.entities || []) {
+    for (const t of e.traits || []) out.push({ trait: t, ownerId: e.id });
+  }
+  return out.filter((g) => (g.trait.requires || []).length > 0);
+}
+
+// All trait groups (world + every entity scope), deduped by id.
+function allTraitGroups(w) {
+  const seen = new Map();
+  const add = (g) => { if (g && g.id && !seen.has(g.id)) seen.set(g.id, g); };
+  for (const g of w.traitGroups || []) add(g);
+  for (const e of w.entities || []) for (const g of e.traitGroups || []) add(g);
+  return [...seen.values()];
+}
+
+// Traits placed in a group, placement-agnostic (world + all entity traits).
+function traitsInGroup(w, gid) {
+  return [...(w.traits || []), ...(w.entities || []).flatMap((e) => e.traits || [])]
+    .filter((t) => t && t.groupId === gid);
+}
+
+// Two conditions of one row clash when they cannot hold together (static core of
+// the engine's clash analysis). Stat conditions clash with nothing; time/weather
+// clash on disjoint dayparts/kinds; same-option pins with different values
+// clash; a plain condition and its negation clash on kind+id identity (or a
+// plain trait against a negated group that contains it).
+function condClashes(w, a, b) {
+  if (a.kind === "time" && b.kind === "time") {
+    return !(a.dayparts || []).some((d) => (b.dayparts || []).includes(d));
+  }
+  if (a.kind === "weather" && b.kind === "weather") {
+    return !(a.kinds || []).some((k) => (b.kinds || []).includes(k));
+  }
+  if (a.kind === "option" && b.kind === "option") {
+    return a.id === b.id && (a.valueId ?? null) !== (b.valueId ?? null);
+  }
+  for (const [plain, neg] of [[a, b], [b, a]]) {
+    if (plain.not || !neg.not) continue; // need a plain condition and its negation
+    if (plain.kind === "stat" || neg.kind === "stat") continue;
+    if (["time", "weather", "opening", "item"].includes(plain.kind) || ["time", "weather", "opening", "item"].includes(neg.kind)) continue;
+    if (plain.kind === "playingAs" || neg.kind === "playingAs") {
+      if (plain.kind === neg.kind && plain.id === neg.id) return true;
+      continue;
+    }
+    if (plain.kind === neg.kind && plain.id === neg.id) return true;
+    if (plain.kind === "trait" && neg.kind === "group"
+      && traitsInGroup(w, neg.id).some((t) => t.id === plain.id)) return true;
+  }
+  return false;
+}
+
+// Indices of a trait's `requires` rows that can never hold.
+function deadRowIndices(w, rows) {
+  const dead = new Set();
+  rows.forEach((row, i) => {
+    const all = row.all || [];
+    for (let x = 0; x < all.length; x++) {
+      for (let y = x + 1; y < all.length; y++) {
+        if (condClashes(w, all[x], all[y])) { dead.add(i); break; }
+      }
+    }
+  });
+  return dead;
+}
+
+// Stuck (never-unlockable) trait ids as a fixpoint: a gated trait is stuck when
+// every one of its rows can never hold - the row itself clashes, or every row
+// leans on a stuck trait reference.
+function neverUnlockableIds(w, gated) {
+  const stuck = new Set();
+  const rowNeverHolds = (row) => {
+    if (deadRowIndices(w, [row]).size) return true;
+    const refs = (row.all || []).filter((c) => c.kind === "trait");
+    if (!refs.length) return false;
+    return refs.every((c) => stuck.has(c.id));
+  };
+  let changed = true;
+  let guard = 0;
+  while (changed && guard++ < 50) {
+    changed = false;
+    for (const g of gated) {
+      if (stuck.has(g.trait.id)) continue;
+      const rows = g.trait.requires || [];
+      if (rows.length && rows.every(rowNeverHolds)) {
+        stuck.add(g.trait.id);
+        changed = true;
+      }
+    }
+  }
+  return stuck;
+}
+
+function traitGateScan(w) {
+  const errs = [], warns = [];
+  const gated = gatedTraits(w);
+  const stuck = neverUnlockableIds(w, gated);
+  // trait-requirement-row-never-holds (upstream W)
+  for (const g of gated) {
+    for (const i of deadRowIndices(w, g.trait.requires || [])) {
+      warns.push(`trait-requirement-row-never-holds: trait "${g.trait.name}": requirement row ${i} can never hold (contradictory conditions)`);
+    }
+  }
+  // trait-requirement-never-unlockable (upstream E)
+  for (const g of gated) {
+    if (stuck.has(g.trait.id)) {
+      errs.push(`trait-requirement-never-unlockable: trait "${g.trait.name}": every requirement row is dead or gated on stuck traits - it can never unlock`);
+    }
+  }
+  // group rules (placement-agnostic counting, as the vmaids placement requires)
+  for (const grp of allTraitGroups(w)) {
+    const inGroup = traitsInGroup(w, grp.id);
+    const min = grp.minPicks ?? 0;
+    const max = grp.maxPicks ?? null;
+    const reachable = inGroup.filter((t) => !stuck.has(t.id));
+    if (min > 0 && reachable.length < min) {
+      errs.push(`trait-group-min-unreachable: trait group "${grp.id}": ${reachable.length} reachable trait(s) < minPicks ${min}`);
+    }
+    const defaults = inGroup.filter((t) => t.isDefault).length;
+    if (min > 0 && defaults < min) {
+      errs.push(`trait-group-defaults-below-min: trait group "${grp.id}": ${defaults} starting default(s) < minPicks ${min}`);
+    }
+    if (max !== null) {
+      const alwaysOn = inGroup.filter((t) => (t.mode === "alwaysOn" || t.mode === "hidden") && !stuck.has(t.id));
+      if (alwaysOn.length > max) {
+        warns.push(`trait-group-always-on-over-max: trait group "${grp.id}": ${alwaysOn.length} always-on trait(s) over maxPicks ${max}`);
+      }
+    }
+  }
+  // trait-requirement-global-same-owner (upstream W): a world-scope gate reading
+  // a target only an entity holds. Stat conditions match by id or name.
+  const worldStatIds = new Set((w.stats || []).flatMap((s) => [s.id, s.name]));
+  const worldTraitIds = new Set((w.traits || []).map((t) => t.id));
+  const worldGroupIds = new Set((w.traitGroups || []).map((g) => g.id));
+  const entityStatIds = new Set((w.entities || []).flatMap((e) => (e.stats || []).flatMap((s) => [s.id, s.name])));
+  const entityTraitIds = new Set((w.entities || []).flatMap((e) => (e.traits || []).map((t) => t.id)));
+  const entityGroupIds = new Set((w.entities || []).flatMap((e) => (e.traitGroups || []).map((g) => g.id)));
+  for (const t of w.traits || []) {
+    for (const row of t.requires || []) {
+      for (const c of row.all || []) {
+        if (c.not) continue;
+        let target = null;
+        if (c.kind === "stat" && !c.owner) {
+          if (!worldStatIds.has(c.id) && entityStatIds.has(c.id)) target = c.id;
+        } else if (c.kind === "trait") {
+          if (!worldTraitIds.has(c.id) && entityTraitIds.has(c.id)) target = c.id;
+        } else if (c.kind === "group") {
+          if (!worldGroupIds.has(c.id) && entityGroupIds.has(c.id)) target = c.id;
+        } else {
+          continue; // playingAs/time/weather/opening/item/option do not cross scope
+        }
+        if (target) {
+          warns.push(`trait-requirement-global-same-owner: trait "${t.name}": requirement reads entity-held target "${target}" from a global gate`);
+        }
+      }
+    }
+  }
+  // trait-gate-reads-own-stat (upstream W): a gate reading a stat the trait's own
+  // regen modifier moves (the trait can switch itself off).
+  for (const g of gated) {
+    const regenStats = new Set((g.trait.modifiers || [])
+      .filter((m) => (m.kind === "stat" || m.kind === undefined) && m.facet === "regen" && m.statId)
+      .map((m) => m.statId));
+    if (!regenStats.size) continue;
+    for (const row of g.trait.requires || []) {
+      for (const c of row.all || []) {
+        if (c.kind === "stat" && regenStats.has(c.id)) {
+          warns.push(`trait-gate-reads-own-stat: trait "${g.trait.name}": gate reads stat "${c.id}" that its own regen modifier moves`);
+          break;
+        }
+      }
+    }
+  }
+  return { errs, warns };
+}
+
 // ---------- validation ----------
 
 function validate(w, { verbose = false } = {}) {
@@ -1020,19 +1211,8 @@ function validate(w, { verbose = false } = {}) {
         }
       }
     }
-    // Group trait availability spans both authoring placements: the persona's
-    // own traits and world-level traits (both are valid - lint --sources
-    // resolves world-level traits against world traitGroups the same way).
-    // Counting persona-only would false-error worlds that keep the picks at
-    // the world level (the vmaids placement).
-    const groupTraits = (gid) => [...(p.traits || []), ...(w.traits || [])].filter((t) => t && t.groupId === gid);
-    for (const g of p.traitGroups || []) {
-      if (!g || typeof g !== "object") continue;
-      const avail = groupTraits(g.id);
-      const n = new Set(avail.map((t) => t.id)).size;
-      if (n < (g.minPicks ?? 0)) errs.push(`trait group ${g.id}: ${n} traits < minPicks ${g.minPicks}`);
-      if (g.minPicks === 1 && !avail.some((t) => t.isDefault)) warns.push(`trait group ${g.id}: no isDefault trait (player must pick)`);
-    }
+    // Group availability (min / defaults / reachability) is checked by the trait
+    // gate analysis (traitGateScan) across every scope, not just the persona's.
   }
 
   const statNames = new Set(allStats(w).map((s) => s.name));
@@ -1095,6 +1275,9 @@ function validate(w, { verbose = false } = {}) {
   // placeholder pin integrity (upstream bench parity): broken pins, unknown
   // chips, self-pins, pin/reference cycles and dangling value drills gate here.
   errs.push(...pinStaticScan(w).errs);
+  // trait gate analysis (upstream bench parity): never-unlockable traits and
+  // group min/defaults shortfalls gate here.
+  errs.push(...traitGateScan(w).errs);
   return { errs, warns };
 }
 
@@ -2325,7 +2508,6 @@ switch (cmd) {
     for (const g of (p?.traitGroups || [])) {
       if (!g || typeof g !== "object") continue;
       const traits = [...(p?.traits || []), ...(w.traits || [])].filter((t) => t && t.groupId === g.id);
-      if ((g.minPicks ?? 0) >= 1 && !traits.some((t) => t.isDefault)) warns.push(`group ${g.id} requires picks but has no isDefault trait`);
       if (g.maxPicks !== undefined && traits.filter((t) => t.isDefault).length > g.maxPicks) warns.push(`group ${g.id}: ${traits.filter((t) => t.isDefault).length} defaults over maxPicks ${g.maxPicks}`);
     }
     // entities: placement (app model: routines / entity.locations), aliases, summaries
@@ -2484,6 +2666,8 @@ switch (cmd) {
     }
     // Pin integrity warnings (U2: upstream bench parity)
     warns.push(...pinStaticScan(w).warns);
+    // Trait gate warnings (U3: upstream bench parity)
+    warns.push(...traitGateScan(w).warns);
     const tagSeen = new Map();
     for (const n of [...(w.locations || []), ...(w.entities || [])]) {
       if (!n.imageTags) continue;

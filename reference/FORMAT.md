@@ -116,6 +116,30 @@ are unverified). `facet: "value"` shifts the live/starting value at creation —
 how "pick your starting height" works. A group with `minPicks: 1` should carry exactly
 one `isDefault: true` trait.
 
+## Trait gates
+
+A trait (world-level or entity-level) can carry a `requires` gate:
+`TraitRequirementRow[]`, each row `{all: TraitRequirement[]}` (AND); the trait is on
+while any row holds, absent/empty = always on. Conditions: `trait` / `group` /
+`playingAs` / `stat` (operator + value, `unit: raw|percent`) / `item` / `time`
+(dayparts) / `weather` (kinds) / `opening` / `option`, each with optional `not`.
+Traits also carry `mode: "alwaysOn" | "hidden"` (always-on; ignores `isDefault` /
+`playerToggle`).
+
+`fmworld` analyzes gates statically; findings carry the upstream Formamorph bench rule
+id. Upstream errors are `validate` errors — `trait-group-min-unreachable` (reachable
+traits below `minPicks`), `trait-group-defaults-below-min` (starting defaults below
+`minPicks`), `trait-requirement-never-unlockable` (every requirement row dead or gated
+on stuck traits). Upstream warnings are `lint` warnings — `trait-requirement-row-never-holds`
+(contradictory conditions in one row), `trait-requirement-global-same-owner` (a
+world-scope gate reading an entity-held target), `trait-gate-reads-own-stat` (a gate
+reading a stat its own `regen` modifier moves), `trait-group-always-on-over-max`
+(always-on traits above `maxPicks`).
+
+Static approximations (documented): no `opensTogether` rival search, no
+persona/settlement simulation, owner resolution by scope membership. The cycle /
+unstable / unresolved remainder needs play-order semantics (follow-on unit).
+
 ## locations
 
 `{id, name, playerDescription, aiDescription, aiSummary, images[], imageTags,

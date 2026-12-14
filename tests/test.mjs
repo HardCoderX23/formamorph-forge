@@ -2030,3 +2030,139 @@ test("lint warns entity pin ties on one target (placeholder-pin-entity-tie)", ()
   writeWorld(file, d);
   assert.ok(!/placeholder-pin-entity-tie/.test(run("lint", file).out));
 });
+
+// ---------- trait gate analysis (upstream bench parity: U3, static subset) ----------
+// Static analysis of trait gates (`requires` rows). Upstream errors are
+// validate errors: trait-group-min-unreachable, trait-group-defaults-below-min,
+// trait-requirement-never-unlockable. Upstream warnings are lint warnings:
+// trait-requirement-row-never-holds, trait-requirement-global-same-owner,
+// trait-gate-reads-own-stat, trait-group-always-on-over-max.
+// Documented static approximations: no opensTogether rival search, no
+// persona/settlement simulation, owner resolution by scope membership.
+// The cycle/unstable/unresolved remainder needs play-order semantics (follow-on).
+
+const gatedTraitWorld = (mut = () => {}) => {
+  const t = tmpWorld();
+  const d = t.w();
+  d.traitGroups = [{ id: "tg-g", name: "G", order: 1, minPicks: 0, maxPicks: 2 }];
+  d.traits = [
+    { id: "tr-x", name: "X", groupId: "tg-g", order: 1, modifiers: [] },
+    { id: "tr-gated", name: "Gated", groupId: "tg-g", order: 2, modifiers: [],
+      requires: [{ all: [{ kind: "trait", id: "tr-x" }, { kind: "trait", id: "tr-x", not: true }] }] },
+  ];
+  mut(d);
+  writeWorld(t.file, d);
+  return t;
+};
+
+test("lint warns requirement rows that can never hold (trait-requirement-row-never-holds)", () => {
+  // a dead row alongside a satisfiable one: the trait still unlocks, the row warns
+  const { file } = gatedTraitWorld((d) => {
+    d.traits[1].requires = [
+      { all: [{ kind: "trait", id: "tr-x" }, { kind: "trait", id: "tr-x", not: true }] },
+      { all: [{ kind: "trait", id: "tr-x" }] },
+    ];
+  });
+  const r = run("lint", file);
+  assert.match(r.out, /trait-requirement-row-never-holds/);
+  // a satisfiable row does not warn
+  const ok = gatedTraitWorld((d) => {
+    d.traits[1].requires = [{ all: [{ kind: "trait", id: "tr-x" }] }];
+  });
+  assert.ok(!/trait-requirement-row-never-holds/.test(run("lint", ok.file).out));
+});
+
+test("validate rejects traits that can never unlock (trait-requirement-never-unlockable)", () => {
+  const { file } = gatedTraitWorld(); // single dead row -> stuck
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /trait-requirement-never-unlockable/);
+});
+
+test("validate rejects groups whose reachable traits are below minPicks (trait-group-min-unreachable)", () => {
+  // no-gate case (subsumes the old "N traits < minPicks" check)
+  const plain = gatedTraitWorld((d) => {
+    d.traitGroups = [{ id: "tg-g", name: "G", order: 1, minPicks: 2, maxPicks: 2 }];
+    d.traits = [{ id: "tr-a", name: "A", groupId: "tg-g", order: 1, isDefault: true, modifiers: [] }];
+  });
+  let r = run("validate", plain.file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /trait-group-min-unreachable/);
+  // gate-aware case: a stuck trait is not reachable
+  const stuck = gatedTraitWorld((d) => {
+    d.traitGroups = [{ id: "tg-g", name: "G", order: 1, minPicks: 2, maxPicks: 2 }];
+    d.traits = [
+      { id: "tr-a", name: "A", groupId: "tg-g", order: 1, isDefault: true, modifiers: [] },
+      { id: "tr-b", name: "B", groupId: "tg-g", order: 2, isDefault: true, modifiers: [],
+        requires: [{ all: [{ kind: "trait", id: "tr-a" }, { kind: "trait", id: "tr-a", not: true }] }] },
+    ];
+  });
+  r = run("validate", stuck.file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /trait-group-min-unreachable/);
+});
+
+test("validate rejects groups whose defaults are below minPicks (trait-group-defaults-below-min)", () => {
+  const { file } = gatedTraitWorld((d) => {
+    d.traitGroups = [{ id: "tg-g", name: "G", order: 1, minPicks: 1, maxPicks: 2 }];
+    d.traits = [{ id: "tr-a", name: "A", groupId: "tg-g", order: 1, modifiers: [] }]; // not default
+  });
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /trait-group-defaults-below-min/);
+});
+
+test("lint warns groups whose always-on traits exceed maxPicks (trait-group-always-on-over-max)", () => {
+  const { file } = gatedTraitWorld((d) => {
+    d.traitGroups = [{ id: "tg-g", name: "G", order: 1, minPicks: 0, maxPicks: 1 }];
+    d.traits = [
+      { id: "tr-a", name: "A", groupId: "tg-g", order: 1, mode: "alwaysOn", modifiers: [] },
+      { id: "tr-b", name: "B", groupId: "tg-g", order: 2, mode: "alwaysOn", modifiers: [] },
+    ];
+  });
+  const r = run("lint", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /trait-group-always-on-over-max/);
+  // within max -> no warn
+  const ok = gatedTraitWorld((d) => {
+    d.traitGroups = [{ id: "tg-g", name: "G", order: 1, minPicks: 0, maxPicks: 2 }];
+    d.traits = [
+      { id: "tr-a", name: "A", groupId: "tg-g", order: 1, mode: "alwaysOn", modifiers: [] },
+      { id: "tr-b", name: "B", groupId: "tg-g", order: 2, mode: "alwaysOn", modifiers: [] },
+    ];
+  });
+  assert.ok(!/trait-group-always-on-over-max/.test(run("lint", ok.file).out));
+});
+
+test("lint warns global traits gating on entity-held targets (trait-requirement-global-same-owner)", () => {
+  const t = tmpWorld();
+  const d = t.w();
+  d.entities = [
+    ...(d.entities || []),
+    { id: "ent-x", name: "X", type: "Person",
+      stats: [{ id: "st-ent", name: "EntStat", type: "number", description: "", min: 0, max: 10, value: 5, starting: 5, regen: 0, descriptors: [] }] },
+  ];
+  d.traits = [
+    { id: "tr-gated", name: "Gated", order: 1, modifiers: [],
+      requires: [{ all: [{ kind: "stat", id: "st-ent" }] }] },
+  ];
+  writeWorld(t.file, d);
+  const r = run("lint", t.file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /trait-requirement-global-same-owner/);
+});
+
+test("lint warns gates reading a stat their own regen moves (trait-gate-reads-own-stat)", () => {
+  const t = tmpWorld();
+  const d = t.w();
+  d.stats = [{ id: "st-x", name: "X", type: "number", description: "", min: 0, max: 100, value: 50, starting: 50, regen: 0, descriptors: [] }];
+  d.traits = [
+    { id: "tr-gated", name: "Gated", order: 1,
+      modifiers: [{ id: "m-regen", kind: "stat", statId: "st-x", facet: "regen", amount: 1 }],
+      requires: [{ all: [{ kind: "stat", id: "st-x" }] }] },
+  ];
+  writeWorld(t.file, d);
+  const r = run("lint", t.file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /trait-gate-reads-own-stat/);
+});
