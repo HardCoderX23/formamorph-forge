@@ -1041,6 +1041,93 @@ test("migrate verifies round-trip and leaves the world untouched", () => {
   assert.ok(existsSync(join(srcdir, "world.yaml")), "migrate should produce the source tree");
 });
 
+// ---------- persona traitGroups string refs (app-compat class) ----------
+// The vmaids DRY convention: world-level traitGroups definitions + persona
+// traitGroups as bare string ids. The app's import maps over persona
+// traitGroups and evaluates `'placeholderPins' in element`, which throws a
+// TypeError on a string - compile must resolve refs into group objects and
+// validate must reject the string form in json.
+
+function worldWithStringTraitGroupRefs() {
+  const { dir, file, w } = tmpWorld();
+  const j = w();
+  j.traitGroups = [{
+    id: "tg-origin", name: "Origin", order: 1,
+    playerDescription: "pick your origin", aiDescription: "origin pick ai",
+    minPicks: 0, maxPicks: 1,
+  }];
+  j.entities.find((e) => e.customPersona).traitGroups = ["tg-origin"];
+  writeWorld(file, j);
+  return { dir, file, w: () => JSON.parse(readFileSync(file, "utf8")) };
+}
+
+test("compile resolves persona traitGroups string refs into group objects", () => {
+  const { dir, file } = worldWithStringTraitGroupRefs();
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  // src keeps the DRY string refs
+  const ent = YAML.parse(readFileSync(join(srcdir, "entities", "pc-player.yaml"), "utf8"));
+  assert.deepEqual(ent.traitGroups, ["tg-origin"]);
+  const out = join(dir, "compiled.json");
+  const r = run("compile", out, srcdir);
+  assert.equal(r.code, 0, r.err);
+  const compiled = JSON.parse(readFileSync(out, "utf8"));
+  const tg = compiled.entities.find((e) => e.customPersona).traitGroups;
+  assert.equal(typeof tg[0], "object", "compiled persona traitGroups must be objects");
+  assert.equal(tg[0].id, "tg-origin");
+  assert.deepEqual(tg[0], compiled.traitGroups[0], "resolved group equals its world-level definition");
+  // the resolved output validates and stays in sync with its sources
+  assert.equal(run("validate", out).code, 0);
+  assert.match(run("sources-status", out, srcdir).out, /up to date/);
+  // the fixed form round-trips: split(compiled) -> compile is byte-identical
+  const srcdir2 = join(dir, "src2");
+  assert.equal(run("split", out, srcdir2).code, 0);
+  const out2 = join(dir, "compiled2.json");
+  assert.equal(run("compile", out2, srcdir2).code, 0);
+  assert.equal(readFileSync(out2, "utf8"), readFileSync(out, "utf8"));
+});
+
+test("compile fails closed on a dangling traitGroups string ref", () => {
+  const { dir, file } = worldWithStringTraitGroupRefs();
+  const srcdir = join(dir, "src");
+  run("split", file, srcdir);
+  const ent = join(srcdir, "entities", "pc-player.yaml");
+  const node = YAML.parse(readFileSync(ent, "utf8"));
+  node.traitGroups = ["tg-ghost"];
+  writeFileSync(ent, YAML.stringify(node, { lineWidth: 0 }));
+  const out = join(dir, "compiled.json");
+  const r = run("compile", out, srcdir);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /tg-ghost/);
+  assert.ok(!existsSync(out), "a failed compile must not write output");
+});
+
+test("validate rejects bare-string persona traitGroups entries", () => {
+  const { dir, file, w } = tmpWorld();
+  const j = w();
+  j.entities.find((e) => e.customPersona).traitGroups = ["tg-vessel"];
+  writeWorld(file, j);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /traitGroups\[0\].*bare string "tg-vessel"/);
+  assert.ok(!/TypeError/.test(r.err), "clean error, no stack trace");
+});
+
+test("migrate round-trips a string-ref traitGroups world", () => {
+  const { dir, file, w } = worldWithStringTraitGroupRefs();
+  // canonical serialization (trailing newline) as migrate compares bytes
+  writeFileSync(file, JSON.stringify(w(), null, 2) + "\n");
+  const original = readFileSync(file, "utf8");
+  const srcdir = join(dir, "src");
+  const r = run("migrate", file, srcdir);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /byte-identical/);
+  assert.equal(readFileSync(file, "utf8"), original, "migrate must not alter the world json");
+  // src keeps the DRY string refs; compile is what emits objects
+  const ent = YAML.parse(readFileSync(join(srcdir, "entities", "pc-player.yaml"), "utf8"));
+  assert.deepEqual(ent.traitGroups, ["tg-origin"]);
+});
+
 test("sources-status: up to date, then recompile-needed, then drift", async () => {
   const { dir, file } = worldWithMedia();
   const srcdir = join(dir, "src");

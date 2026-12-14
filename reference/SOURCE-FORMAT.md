@@ -40,6 +40,28 @@ order; per-folder `index.yaml` preserves array order) and **exact media bytes**
 (base64 decode→encode is lossless; webp inlines directly, png/jpg go through the
 `embed` cwebp flow).
 
+## Persona traitGroups string refs
+
+Entity `traitGroups` may be authored two ways:
+
+- **inlined objects** (softlock/road pattern): full group objects on the persona
+  entity; world-level `traitGroups` stays empty.
+- **string refs** (vmaids DRY pattern): the persona lists bare group ids; the
+  definitions live in world-level `traitGroups` (`system/traitGroups.yaml`).
+
+The app imports trait groups as objects — its import maps over entity
+`traitGroups` and evaluates `'placeholderPins' in element`, which throws a
+TypeError on a bare string and the world fails to load. So `compile` resolves
+each string ref against world-level `traitGroups` and emits full group objects
+(a ref matching no definition fails the compile); inlined objects pass through
+untouched, keeping both patterns round-trip byte-identically.
+
+`validate` rejects string entries in world json (the app-incompatible form can
+never ship silently); `migrate` accepts string-ref json and keeps the refs in
+src. After a string-ref world's json is recompiled, `split` of that json
+produces inlined-object src — the refs are a src convention, not a requirement
+to re-split.
+
 ## Source tree layout
 
 ```

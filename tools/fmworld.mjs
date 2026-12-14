@@ -246,8 +246,23 @@ function validate(w, { verbose = false } = {}) {
   const unknownKeys = Object.keys(w).filter((k) => !known.has(k));
   if (unknownKeys.length) warns.push(`unknown top-level field(s): ${unknownKeys.join(", ")} (not part of the world schema; the app ignores or drops them)`);
 
+  // app-compat: the app's import maps over entity traitGroups and evaluates
+  // `'placeholderPins' in element`; a bare-string entry throws a TypeError and
+  // the world fails to import (app 3.11.1). Persona traitGroups must carry
+  // full group objects - compile resolves src string refs against world
+  // traitGroups, so recompile rather than hand-fixing the json.
+  for (const e of w.entities || []) {
+    (e.traitGroups || []).forEach((g, i) => {
+      if (!g || typeof g !== "object") {
+        const shape = typeof g === "string" ? `the bare string "${g}"` : g === null ? "null" : `a ${typeof g}`;
+        errs.push(`entity ${e.id || "?"}: traitGroups[${i}] is ${shape} - the app expects a trait-group object and crashes on this shape; recompile from sources (compile resolves string refs) or inline the group objects`);
+      }
+    });
+  }
+
   // trait-group pick bounds (app bench: trait-group-min-above-max is an error)
   for (const g of (w.entities || []).flatMap((e) => e.traitGroups || [])) {
+    if (!g || typeof g !== "object") continue;
     if (g.maxPicks !== undefined && (g.minPicks ?? 0) > g.maxPicks) {
       errs.push(`trait group ${g.id}: minPicks ${g.minPicks} above maxPicks ${g.maxPicks}`);
     }
@@ -311,7 +326,7 @@ function validate(w, { verbose = false } = {}) {
     // the app's trait-stat-no-target rule resolves a modifier statId against the
     // owner's stats OR the global stats, so both tiers are valid targets
     const statIds = new Set([...(p.stats || []).map((s) => s.id), ...(w.stats || []).map((s) => s.id)]);
-    const tgIds = new Set((p.traitGroups || []).map((g) => g.id));
+    const tgIds = new Set((p.traitGroups || []).filter((g) => g && typeof g === "object").map((g) => g.id));
     for (const t of p.traits || []) {
       if (!tgIds.has(t.groupId)) errs.push(`trait ${t.id}: groupId ${t.groupId} not in persona traitGroups`);
       for (const m of t.modifiers || []) {
@@ -325,6 +340,7 @@ function validate(w, { verbose = false } = {}) {
       }
     }
     for (const g of p.traitGroups || []) {
+      if (!g || typeof g !== "object") continue;
       const n = (p.traits || []).filter((t) => t.groupId === g.id).length;
       if (n < (g.minPicks ?? 0)) errs.push(`trait group ${g.id}: ${n} traits < minPicks ${g.minPicks}`);
       if (g.minPicks === 1 && !(p.traits || []).some((t) => t.groupId === g.id && t.isDefault)) warns.push(`trait group ${g.id}: no isDefault trait (player must pick)`);
@@ -1131,6 +1147,28 @@ function splitWorld(w, srcdir) {
   }
 }
 
+// Persona traitGroups DRY convention (vmaids pattern): entity traitGroups may
+// carry bare string ids that reference world-level traitGroups definitions.
+// The app's import maps over entity traitGroups and evaluates
+// `'placeholderPins' in element`, which throws a TypeError on a bare string
+// ("Cannot use 'in' operator to search for 'placeholderPins' in tg-vessel",
+// app 3.11.1) and the world fails to import. Compile resolves string refs
+// against world.traitGroups and emits full group objects; worlds that inline
+// the objects in src (softlock/road pattern) pass through untouched.
+function resolveTraitGroupRefs(world) {
+  const defs = new Map((world.traitGroups || []).map((g) => [g.id, g]));
+  for (const e of world.entities || []) {
+    if (!Array.isArray(e.traitGroups)) continue;
+    e.traitGroups = e.traitGroups.map((g) => {
+      if (typeof g !== "string") return g;
+      const def = defs.get(g);
+      if (!def) die(`entity ${e.id}: traitGroups reference "${g}" matches no world-level traitGroup`);
+      return structuredClone(def);
+    });
+  }
+  return world;
+}
+
 function compileWorld(srcdir) {
   const manifestPath = join(srcdir, "world.yaml");
   if (!existsSync(manifestPath)) die(`no world.yaml under ${srcdir} (run split first?)`);
@@ -1157,7 +1195,7 @@ function compileWorld(srcdir) {
       world[key] = ref; // scalar string
     }
   }
-  return world;
+  return resolveTraitGroupRefs(world);
 }
 
 function serializeWorld(w) { return JSON.stringify(w, null, 2) + "\n"; }
@@ -1589,6 +1627,7 @@ switch (cmd) {
     }
     // trait groups
     for (const g of (p?.traitGroups || [])) {
+      if (!g || typeof g !== "object") continue;
       const traits = (p.traits || []).filter((t) => t.groupId === g.id);
       if ((g.minPicks ?? 0) >= 1 && !traits.some((t) => t.isDefault)) warns.push(`group ${g.id} requires picks but has no isDefault trait`);
       if (g.maxPicks !== undefined && traits.filter((t) => t.isDefault).length > g.maxPicks) warns.push(`group ${g.id}: ${traits.filter((t) => t.isDefault).length} defaults over maxPicks ${g.maxPicks}`);
@@ -2071,7 +2110,10 @@ switch (cmd) {
     splitWorld(JSON.parse(orig), pos[1]);
     const rebuilt = compileWorld(pos[1]);
     const reser = serializeWorld(rebuilt);
-    if (reser !== orig) {
+    // compile resolves persona traitGroups string refs into objects (app-compat),
+    // so a string-ref original round-trips in its resolved canonical form too
+    const origCanonical = serializeWorld(resolveTraitGroupRefs(JSON.parse(orig)));
+    if (reser !== orig && reser !== origCanonical) {
       console.error("ROUND-TRIP FAILED: recompilation is not byte-identical to the original - sources NOT trusted.\n" +
         "Inspect the diff; do not commit until split/compile reproduce the input exactly.");
       process.exit(1);
