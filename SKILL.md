@@ -145,21 +145,35 @@ json for wiring (contract: `reference/FORMAT.md`, "Media references").
 
 ### World sources (author as many files, compile to one)
 
+**No source drift: `src/` is the sole authoring surface; the world JSON is a
+compiled artifact.** Never hand-edit the compiled json - recompile instead,
+and gate with the sync check before any commit or handoff. Full contract:
+`reference/SOURCE-FORMAT.md`.
+
 For worlds edited across many sessions, author content as small diffable YAML
 source files and compile them into the world JSON. `split`/`compile` round-trip
 **byte-identically** (key order + exact media bytes), `compile` is fail-closed on
 validation, and images are referenced by path (base64 stays out of the sources).
 
 ```
-fmworld split <file> <srcdir>            # bootstrap sources from an existing world
-fmworld compile <file> <srcdir>          # sources -> world json (validated, .bak)
-fmworld sources-status <file> <srcdir>   # drift check before committing (binary gate)
-fmworld srcdiff <file> [<srcdir>]        # localize src-vs-json drift per node/field
+fmworld split <file> <srcdir>                   # bootstrap sources from an existing world
+fmworld compile <file> <srcdir>                 # sources -> world json (validated, .bak)
+fmworld compile <file> <srcdir> --stamp-title T # same, displayed title stamped (build path)
+fmworld sources-status <file> [<srcdir>]        # sync gate: json == compile(src)
+fmworld srcdiff <file> [<srcdir>]               # localize src-vs-json drift per node/field
+fmworld check <file> [<srcdir>]                 # bundled gate: validate + lint + sync
 ```
 
-`sources-status` is the binary gate (exit 1 on any drift); `srcdiff` localizes
-it - which collection, entry, field, or order - and stays exit 0 unless
-`--strict`. Shared-book keyword drift ACROSS worlds is a different axis:
+The displayed title (`worldOverview.name`) may carry a build stamp: with a
+`build.yaml` beside the json, `sources-status` verifies the name equals the
+stamped title (template with `{semver}` substituted) and compares every other
+field strictly. A raw compile emits the clean base name; pass the stamped
+title to `compile --stamp-title` to reproduce the shipped artifact
+byte-for-byte. Without a `build.yaml` the gate is a strict byte compare.
+`sources-status` is the binary gate (exit 1 on any drift); `check` bundles it
+with `validate` + `lint --fail-on-warns`; `srcdiff` localizes drift - which
+collection, entry, field, or order - and stays exit 0 unless `--strict`.
+Shared-book keyword drift ACROSS worlds is a different axis:
 `fmworld kb-parity <world.json> [...]` reports it (borrowed single-world
 entries listed separately, never auto-repaired) and `--repair` syncs the lagging
 world through the source tree + compile (validated, .bak); non-gating unless
@@ -172,7 +186,9 @@ stay private in the work area. Full format: `reference/SOURCE-FORMAT.md`.
 ### Hand-off
 
 After the last change: `fmworld validate <file> --verbose`, then
-`fmworld lint <file> --fail-on-warns` (zero warnings), then tell the user the
+`fmworld lint <file> --fail-on-warns` (zero warnings) - or, for a world
+authored from `src/`, the bundled `fmworld check <file>` (validate + lint +
+src-sync). Then tell the user the
 file path and that it imports from the Formamorph main menu. Note anything the user
 may want to tune in-app (names, thumbnails, tone of the systemPrompt).
 

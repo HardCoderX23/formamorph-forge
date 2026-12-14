@@ -9,6 +9,20 @@ Design: YAML sources, hybrid granularity with folder organization, media
 referenced by path and inlined at compile, source tree shipped in the public
 repo, compiled JSON stays the committed public artifact, drift-checked.
 
+## No source drift
+
+- `src/` is the SOLE authoring surface; the compiled `<world>.json` is an
+  artifact. Never hand-edit the compiled json - regenerate it with `compile`.
+- The displayed title (`worldOverview.name`) may carry a build stamp from a
+  `build.yaml` beside the json (title template with `{semver}` substituted).
+  A raw `compile` emits the clean base name; `compile --stamp-title <T>` sets
+  the displayed title before the validate gate, reproducing the shipped
+  artifact byte-for-byte.
+- The sync gate (`fmworld sources-status`, bundled in `fmworld check`)
+  verifies the stamped title against `build.yaml` and every other field
+  strictly against the sources; without a `build.yaml` it is a strict byte
+  compare. Gate before any commit or handoff.
+
 ## The round-trip contract
 
 `split` then `compile` reproduces the input world **byte-identically**. This is
@@ -101,18 +115,20 @@ order matches the original exactly.
 | Command | What it does |
 | --- | --- |
 | `fmworld split <world.json> <srcdir>` | Decompose a compiled world into the source tree. Idempotent. |
-| `fmworld compile <world.json> <srcdir>` | Assemble sources → world JSON. Runs `validate` **fail-closed** (an invalid world is never written) and keeps a rolling `.bak`. |
+| `fmworld compile <world.json> <srcdir>` | Assemble sources → world JSON. Runs `validate` **fail-closed** (an invalid world is never written) and keeps a rolling `.bak`. `--stamp-title <T>` sets `worldOverview.name` before the gate (the stamped build path). |
 | `fmworld migrate <world.json> <srcdir>` | `split` + recompile + verify byte-identical. The one-shot migration for an existing world; leaves the world JSON untouched. |
-| `fmworld sources-status <world.json> <srcdir>` | Drift check: *up to date*, *recompile needed* (sources newer), or *drift* (compiled JSON newer — looks hand-edited; recompiling would overwrite it). Exits non-zero when not up to date. |
+| `fmworld sources-status <world.json> [<srcdir>]` | Sync gate: json == compile(src). With a `build.yaml` beside the json, `worldOverview.name` must equal the stamped title and every other field is strict; without one, strict byte compare (*up to date*, *recompile needed*, or *drift*). Exits non-zero when not up to date. |
+| `fmworld check <world.json> [<srcdir>]` | Bundled gate: `validate` + `lint --fail-on-warns` + `sources-status`. RED if any stage fails. |
 
 ## Workflow
 
 1. Author/edit the YAML sources (or `split` an existing world to bootstrap).
 2. `fmworld compile <world.json> <srcdir>` — regenerates the compiled JSON
-   (validated, `.bak` kept).
-3. `fmworld validate <world.json>` — the handoff gate, unchanged.
-4. `fmworld sources-status` before committing, to catch hand-edits to the compiled
-   JSON that a future compile would clobber.
+   (validated, `.bak` kept). The stamped build path passes the resolved title
+   through `--stamp-title` when `build.yaml` carries a title template.
+3. `fmworld check <world.json>` — the bundled gate (validate + lint +
+   src-sync) before any commit or handoff; `fmworld sources-status` alone is
+   the binary sync gate.
 
 ## Privacy
 

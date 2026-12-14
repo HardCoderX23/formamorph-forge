@@ -7,7 +7,7 @@
 // See ../reference/FORMAT.md for the schema and ../SKILL.md for usage.
 
 import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
@@ -792,6 +792,29 @@ function flatBuildYaml(text) {
     out[t.slice(0, i).trim()] = v;
   }
   return out;
+}
+
+// build.yaml stamp expectation for the sync gate. The displayed title
+// (worldOverview.name) is stamped by the build from the build.yaml title
+// template ({semver} substituted); a raw compile emits the clean base name.
+// Returns:
+//   null                        - no stamp config (no build.yaml beside the
+//                                 json, or no title/semver keys): strict compare
+//   { expected: <stamped name> } - the shipped name must equal this exactly
+//   { malformed: <reason> }      - build.yaml present but unusable; gate fails
+//                                  loudly instead of guessing
+function stampExpectation(worldJsonPath) {
+  const by = join(dirname(worldJsonPath), "build.yaml");
+  if (!existsSync(by)) return null;
+  const cfg = flatBuildYaml(readFileSync(by, "utf8"));
+  if (cfg.title === undefined && cfg.semver === undefined) return null;
+  if (typeof cfg.title !== "string" || !cfg.title.includes("{semver}")) {
+    return { malformed: `build.yaml title template missing or without {semver} (found ${JSON.stringify(cfg.title ?? null)})` };
+  }
+  if (!/^\d+\.\d+\.\d+$/.test(String(cfg.semver ?? ""))) {
+    return { malformed: `build.yaml semver is not X.Y.Z (found ${JSON.stringify(cfg.semver ?? null)})` };
+  }
+  return { expected: cfg.title.replaceAll("{semver}", String(cfg.semver)) };
 }
 
 // ---------- dictionary keyword hygiene (lint) ----------
@@ -2020,8 +2043,19 @@ switch (cmd) {
     break;
   }
   case "compile": {
-    if (!pos[1]) die("usage: fmworld compile <world.json> <srcdir>");
+    if (!pos[1]) die("usage: fmworld compile <world.json> <srcdir> [--stamp-title TITLE]");
     const world = compileWorld(pos[1]);
+    // --stamp-title sets the displayed title BEFORE the validate/write gate,
+    // so a stamped compile is fail-closed like any other and its output is
+    // byte-for-byte the shipped artifact (the build passes the resolved
+    // build.yaml title template through here).
+    const stampTitle = f1(flags, "stamp-title");
+    if (stampTitle && stampTitle !== true) {
+      if (!world.worldOverview || typeof world.worldOverview !== "object") {
+        die("compile --stamp-title: sources carry no worldOverview to stamp");
+      }
+      world.worldOverview.name = stampTitle;
+    }
     const { errs } = validate(world);
     if (errs.length) {
       console.error("compiled world failed validation - NOT written:\n" + errs.join("\n"));
@@ -2178,7 +2212,23 @@ switch (cmd) {
     if (!existsSync(srcdir)) die(`no source tree at ${srcdir} (run split first?)`);
     const compiled = compileWorld(srcdir);
     const onDisk = loadWorld(file);
-    const lines = diffTrees(compiled, onDisk);
+    const lines = [];
+    // build.yaml stamp: worldOverview.name is verified against the stamped
+    // title separately, then exempted from the tree diff (the template owns
+    // the shipped displayed title; every other field stays strict).
+    const stamp = stampExpectation(file);
+    if (stamp?.malformed) {
+      console.error(`warn: ${stamp.malformed} - comparing strictly (no stamp exemption)`);
+    } else if (stamp) {
+      const name = onDisk.worldOverview?.name;
+      if (name !== stamp.expected) {
+        lines.push(`diff: worldOverview.name: json ${JSON.stringify(name)} != build.yaml stamp ${JSON.stringify(stamp.expected)}`);
+      }
+      if (compiled.worldOverview && typeof compiled.worldOverview === "object") {
+        compiled.worldOverview.name = name;
+      }
+    }
+    lines.push(...diffTrees(compiled, onDisk));
     if (!lines.length) console.log("diff: src and world json are in sync");
     else {
       console.log(lines.join("\n"));
@@ -2189,8 +2239,46 @@ switch (cmd) {
   }
 
   case "sources-status": {
-    if (!pos[1]) die("usage: fmworld sources-status <world.json> <srcdir>");
-    const rebuilt = compileWorld(pos[1]);
+    if (!file) die("usage: fmworld sources-status <world.json> [<srcdir>]");
+    const srcdir = pos[1] || join(dirname(file), "src");
+    if (!existsSync(srcdir)) die(`no source tree at ${srcdir} (run split first?)`);
+    const rebuilt = compileWorld(srcdir);
+    const stamp = stampExpectation(file);
+    if (stamp?.malformed) {
+      console.error(`error: ${basename(file)}: ${stamp.malformed} - fix build.yaml (doctor checks its shape)`);
+      process.exit(1);
+    }
+    if (stamp) {
+      // Stamp-aware gate: worldOverview.name must equal the build.yaml stamp
+      // exactly; every other field must match compile(src) exactly. This is
+      // GREEN on correctly build-stamped worlds and RED on real drift, on a
+      // stale/wrong stamp, and on the raw-compile bypass (unstamped name).
+      let onDisk;
+      try {
+        onDisk = JSON.parse(readFileSync(file, "utf8"));
+      } catch (e) {
+        console.error(`error: ${basename(file)} is unparseable json: ${String(e.message || e).slice(0, 80)}`);
+        process.exit(1);
+      }
+      const name = onDisk.worldOverview?.name;
+      if (name !== stamp.expected) {
+        console.error(`stamp mismatch: ${basename(file)} worldOverview.name is ${JSON.stringify(name)} but build.yaml stamps ${JSON.stringify(stamp.expected)} - run the owner-sanctioned build (or "fmworld compile ${basename(file)} ${srcdir} --stamp-title ${JSON.stringify(stamp.expected)}") so the shipped title carries the version`);
+        process.exit(1);
+      }
+      // neutralize the name (verified above against the stamp), then strict
+      // compare everything else
+      const neutralized = { ...rebuilt, worldOverview: { ...rebuilt.worldOverview, name } };
+      if (serializeWorld(neutralized) === serializeWorld(onDisk)) {
+        console.log(`up to date: compiled sources match ${basename(file)} (build.yaml stamp verified: ${name})`);
+        break;
+      }
+      const lines = diffTrees(neutralized, onDisk);
+      console.error(lines.length
+        ? `drift: ${basename(file)} diverges from compile(src) beyond worldOverview.name:\n${lines.join("\n")}`
+        : `drift: ${basename(file)} differs from compile(src) beyond worldOverview.name (key order or formatting)`);
+      process.exit(1);
+    }
+    // no stamp config: strict byte compare + mtime direction
     const reser = serializeWorld(rebuilt);
     const disk = readFileSync(file, "utf8");
     if (reser === disk) {
@@ -2198,13 +2286,39 @@ switch (cmd) {
       break;
     }
     const jsonMtime = statSync(file).mtimeMs;
-    const srcMtime = newestMtime(pos[1]);
+    const srcMtime = newestMtime(srcdir);
     if (srcMtime > jsonMtime) {
-      console.error(`recompile needed: sources under ${pos[1]} are newer than ${basename(file)} - run "fmworld compile ${basename(file)} ${pos[1]}"`);
+      console.error(`recompile needed: sources under ${srcdir} are newer than ${basename(file)} - run "fmworld compile ${basename(file)} ${srcdir}"`);
     } else {
       console.error(`drift: ${basename(file)} is newer than the sources - it looks hand-edited; recompiling will overwrite those edits`);
     }
     process.exit(1);
+    break;
+  }
+
+  case "check": {
+    // Bundled per-world gate: validate + lint (warnings fail) + src sync.
+    // Stages run as the same CLI in child processes, so the semantics are
+    // exactly the standalone commands'; any stage failing turns the bundle red.
+    if (!file) die("usage: fmworld check <world.json> [<srcdir>]");
+    const self = fileURLToPath(import.meta.url);
+    const syncArgs = pos[1] ? [pos[1]] : [];
+    const stages = [
+      ["validate", ["validate", file]],
+      ["lint", ["lint", file, "--fail-on-warns"]],
+      ["sync", ["sources-status", file, ...syncArgs]],
+    ];
+    const failed = [];
+    for (const [name, stageArgs] of stages) {
+      console.log(`== check: ${name} ==`);
+      const r = spawnSync(process.execPath, [self, ...stageArgs], { stdio: "inherit" });
+      if (r.status !== 0) failed.push(name);
+    }
+    if (failed.length) {
+      console.error(`check: RED (${failed.join(", ")} failed)`);
+      process.exit(1);
+    }
+    console.log("check: GREEN (validate + lint + src sync)");
     break;
   }
   default:
@@ -2252,6 +2366,11 @@ switch (cmd) {
   dict-validate <file>                schema gate (same contract as world validate)
   dict-lint <file> [--strict]         quality warnings (substring keys, inert, regex)
   srcdiff <world.json> [<srcdir>] [--strict]  src-vs-json divergence report
+                                          (with a build.yaml beside the json,
+                                          worldOverview.name is verified
+                                          against the stamp, not tree-diffed)
+  check <world.json> [<srcdir>]         bundled gate: validate + lint
+                                          (--fail-on-warns) + src sync
   stats <world.json> [...] [--yaml] [--kb-book ID] [--per-book]
                                  per-world counts table (+ per-book rows with
                                  --per-book) for comparison docs
@@ -2268,9 +2387,15 @@ switch (cmd) {
 
   # world sources: author content as small YAML files, compile to world json
   split <world.json> <srcdir>             decompose a world into the source tree
-  compile <world.json> <srcdir>           assemble sources -> world json (validate fail-closed, .bak)
+  compile <world.json> <srcdir> [--stamp-title T]
+                                          assemble sources -> world json (validate fail-closed, .bak);
+                                          --stamp-title sets worldOverview.name before the gate
   migrate <world.json> <srcdir>           split + verify round-trip is byte-identical
-  sources-status <world.json> <srcdir>    drift check (recompile-needed vs hand-edited JSON)
+  sources-status <world.json> [<srcdir>]  src-sync gate: json == compile(src);
+                                          with a build.yaml beside the json,
+                                          worldOverview.name must equal the
+                                          stamped title (template + semver) and
+                                          every other field is strict
 
   config                            show resolved settings and their sources
 

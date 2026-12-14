@@ -1396,3 +1396,140 @@ test("lint reproduces the app's 8-placeholder element-gate set shape", () => {
     assert.match(out, new RegExp(id + " .*never used"), id + " should be flagged unused");
   }
 });
+
+// ---------- build-stamp-aware sync gate: sources-status / srcdiff / check ----------
+
+// The check bundle includes lint --fail-on-warns, so test worlds must be
+// lint-clean: imageTags present, systemPrompt >= 400 chars.
+function makeLintClean(w) {
+  for (const e of w.entities || []) e.imageTags ||= ["test"];
+  for (const l of w.locations || []) l.imageTags ||= ["test"];
+  let sp = w.worldOverview.systemPrompt || "";
+  while (sp.length < 400) sp += " House rules and voice formats for the narrator go here. ";
+  w.worldOverview.systemPrompt = sp;
+  return w;
+}
+
+// A correctly build-stamped world: scaffold -> lint-clean -> split ->
+// build.yaml (title template + semver) -> compile with the resolved stamp.
+function stampedWorld() {
+  const { dir, file } = tmpWorld("Stamp World");
+  writeWorld(file, makeLintClean(JSON.parse(readFileSync(file, "utf8"))));
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  writeFileSync(join(dir, "build.yaml"),
+    'semver: 1.2.3\nalpha: true\ntitle: "Stamp World {semver}"\n');
+  assert.equal(run("compile", file, srcdir, "--stamp-title", "Stamp World 1.2.3").code, 0);
+  return { dir, file, srcdir };
+}
+
+test("compile --stamp-title stamps worldOverview.name; without it the base name ships", () => {
+  const { dir, file } = tmpWorld("Stamp World");
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  const plain = join(dir, "plain.json");
+  assert.equal(run("compile", plain, srcdir).code, 0);
+  assert.equal(JSON.parse(readFileSync(plain, "utf8")).worldOverview.name, "Stamp World");
+  const stamped = join(dir, "stamped.json");
+  assert.equal(run("compile", stamped, srcdir, "--stamp-title", "Stamp World 1.2.3").code, 0);
+  assert.equal(JSON.parse(readFileSync(stamped, "utf8")).worldOverview.name, "Stamp World 1.2.3");
+  assert.equal(run("validate", stamped).code, 0);
+});
+
+test("sources-status verifies the build.yaml stamp and stays green on a stamped world", () => {
+  const { file, srcdir } = stampedWorld();
+  const r = run("sources-status", file, srcdir);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /up to date/);
+  assert.match(r.out, /stamp verified/);
+});
+
+test("sources-status flags the raw-compile bypass: unstamped name is a stamp mismatch", () => {
+  const { file, srcdir } = stampedWorld();
+  // raw compile emits the clean base name - the stamp never landed
+  assert.equal(run("compile", file, srcdir).code, 0);
+  const r = run("sources-status", file, srcdir);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /stamp mismatch/);
+});
+
+test("sources-status flags a stale or wrong stamp against build.yaml", () => {
+  const { file, srcdir } = stampedWorld();
+  const w = JSON.parse(readFileSync(file, "utf8"));
+  w.worldOverview.name = "Stamp World 9.9.9";
+  writeFileSync(file, JSON.stringify(w, null, 2) + "\n");
+  const r = run("sources-status", file, srcdir);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /stamp mismatch/);
+});
+
+test("sources-status with a stamp: every field except the stamped name is strict", () => {
+  const { file, srcdir } = stampedWorld();
+  // real drift: a source field edited without recompiling
+  const locFile = join(srcdir, "locations", "loc-start.yaml");
+  const node = YAML.parse(readFileSync(locFile, "utf8"));
+  node.name = "Renamed Start";
+  writeFileSync(locFile, YAML.stringify(node, { lineWidth: 0 }));
+  let r = run("sources-status", file, srcdir);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /drift/);
+  // recompile WITH the stamp: back to green
+  assert.equal(run("compile", file, srcdir, "--stamp-title", "Stamp World 1.2.3").code, 0);
+  assert.equal(run("sources-status", file, srcdir).code, 0);
+  // stamp semantics pin: editing ONLY the src base name does not trip the
+  // gate - the build.yaml title template owns the shipped displayed title
+  const ovFile = join(srcdir, "system", "overview.yaml");
+  const ov = YAML.parse(readFileSync(ovFile, "utf8"));
+  ov.name = "Stamp World II";
+  writeFileSync(ovFile, YAML.stringify(ov, { lineWidth: 0 }));
+  assert.equal(run("compile", file, srcdir, "--stamp-title", "Stamp World 1.2.3").code, 0);
+  assert.equal(run("sources-status", file, srcdir).code, 0, "base name is stamp-exempt by design");
+});
+
+test("sources-status fails loudly on a malformed build.yaml instead of guessing", () => {
+  const { dir, file, srcdir } = stampedWorld();
+  writeFileSync(join(dir, "build.yaml"),
+    'semver: not-a-version\nalpha: true\ntitle: "Stamp World {semver}"\n');
+  const r = run("sources-status", file, srcdir);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /build\.yaml/);
+});
+
+test("srcdiff verifies the stamp separately and exempts worldOverview.name from the tree diff", () => {
+  const { file, srcdir } = stampedWorld();
+  let r = run("srcdiff", file, srcdir);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /in sync/);
+  assert.doesNotMatch(r.out, /worldOverview/);
+  // wrong stamp: one localized line; --strict gates red
+  const w = JSON.parse(readFileSync(file, "utf8"));
+  w.worldOverview.name = "Stamp World 0.0.1";
+  writeFileSync(file, JSON.stringify(w, null, 2) + "\n");
+  r = run("srcdiff", file, srcdir);
+  assert.match(r.out, /worldOverview\.name/);
+  assert.equal(run("srcdiff", file, srcdir, "--strict").code, 1);
+});
+
+test("check bundles validate + lint + src sync into one gate", () => {
+  const { file, srcdir } = stampedWorld();
+  let r = run("check", file);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /== check: validate ==/);
+  assert.match(r.out, /== check: lint ==/);
+  assert.match(r.out, /== check: sync ==/);
+  assert.match(r.out, /check: GREEN/);
+  // drift makes the bundle red
+  const locFile = join(srcdir, "locations", "loc-start.yaml");
+  const node = YAML.parse(readFileSync(locFile, "utf8"));
+  node.aiDescription = "Hand-drifted";
+  writeFileSync(locFile, YAML.stringify(node, { lineWidth: 0 }));
+  r = run("check", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /check: RED/);
+});
+
+test("sources-status and check default <srcdir> to the sibling src/ directory", () => {
+  const { file } = stampedWorld();
+  assert.equal(run("sources-status", file).code, 0);
+  assert.equal(run("check", file).code, 0);
+});
