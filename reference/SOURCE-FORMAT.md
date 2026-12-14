@@ -17,7 +17,9 @@ repo, compiled JSON stays the committed public artifact, drift-checked.
   `build.yaml` beside the json (title template with `{semver}` substituted).
   A raw `compile` emits the clean base name; `compile --stamp-title <T>` sets
   the displayed title before the validate gate, reproducing the shipped
-  artifact byte-for-byte.
+  artifact byte-for-byte. A raw compile beside a `build.yaml` prints a note
+  naming the expected stamp, so the bypass is visible at compile time and not
+  only at the later sync gate.
 - The sync gate (`fmworld sources-status`, bundled in `fmworld check`)
   verifies the stamped title against `build.yaml` and every other field
   strictly against the sources; without a `build.yaml` it is a strict byte

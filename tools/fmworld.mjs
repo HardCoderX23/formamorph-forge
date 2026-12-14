@@ -2110,6 +2110,18 @@ switch (cmd) {
     }
     saveWorld(file, world, { backup: !flags["no-backup"] });
     console.log(`ok: compiled ${pos[1]} -> ${basename(file)} (validated, backup at ${basename(file)}.bak)`);
+    // Stamp visibility: the build pipeline stamps worldOverview.name from the
+    // build.yaml beside the json; a raw compile emits the clean base name. Make
+    // the step visible at the bypass moment instead of only at the later sync
+    // gate (sources-status flags the unstamped name as a stamp mismatch).
+    const stamp = stampExpectation(file);
+    if (stamp && !stampTitle) {
+      if (stamp.malformed) {
+        console.log(`note: build.yaml beside ${basename(file)} is malformed: ${stamp.malformed} - the sync gate fails until it is fixed`);
+      } else {
+        console.log(`note: build.yaml beside ${basename(file)} stamps the displayed title ("${stamp.expected}"); this raw compile emitted the clean base name - pass --stamp-title ${JSON.stringify(stamp.expected)} or run the build pipeline to keep the shipped title stamped`);
+      }
+    }
     break;
   }
   case "migrate": {

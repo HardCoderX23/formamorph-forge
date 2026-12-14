@@ -1566,6 +1566,33 @@ test("sources-status flags the raw-compile bypass: unstamped name is a stamp mis
   assert.match(r.err, /stamp mismatch/);
 });
 
+test("compile notes the build.yaml stamp at the bypass moment", () => {
+  const { dir, file } = tmpWorld();
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  const out = join(dir, "compiled.json");
+  // no build.yaml beside the output: silent raw compile
+  let r = run("compile", out, srcdir);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!/note: build\.yaml/.test(r.out), "no stamp note without a build.yaml");
+  // build.yaml beside the output: the note names the expected stamp
+  writeFileSync(join(dir, "build.yaml"),
+    'semver: 0.0.2\nalpha: true\ntitle: "Test World {semver}"\n');
+  r = run("compile", out, srcdir);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /note: build\.yaml beside compiled\.json .*--stamp-title "Test World 0\.0\.2"/);
+  // --stamp-title given: the stamp is handled, no note
+  r = run("compile", out, srcdir, "--stamp-title", "Test World 0.0.2");
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!/note: build\.yaml/.test(r.out), "no note when --stamp-title handles the stamp");
+  // malformed build.yaml: the note flags it (the sync gate fails on it)
+  writeFileSync(join(dir, "build.yaml"),
+    'semver: 0.0.2\nalpha: true\ntitle: "no placeholder"\n');
+  r = run("compile", out, srcdir);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /note: build\.yaml beside compiled\.json is malformed/);
+});
+
 test("sources-status flags a stale or wrong stamp against build.yaml", () => {
   const { file, srcdir } = stampedWorld();
   const w = JSON.parse(readFileSync(file, "utf8"));
