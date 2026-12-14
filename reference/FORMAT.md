@@ -21,6 +21,12 @@ on export (optional - not among the six required fields; tooling-authored
 worlds may lack them). `fmworld validate` errors on a missing required field and warns on
 unknown top-level fields (the meta keys above are known).
 
+The `format` meta key is the world's numeric content format. `fmworld` gates it:
+a format newer than the target app's readable ceiling (15, releases through
+3.10.0) is newer content — a `lint` warning (upstream `assertReadable` /
+`NewerContentError` parity); a malformed format (not an integer 1-15) is a
+`validate` error. An absent `format` is left to the app's shape detection.
+
 ## worldOverview
 
 `name` · `description` · `author` · `thumbnail` (data-URL or null) · `bgm` (null) ·
@@ -340,6 +346,11 @@ entry: `{id, enabled, name, key[string], value, constant, position}`.
 - `key` is an **array** of trigger keywords (not a comma string).
 - `constant: true` entries are always injected; `false` entries inject when a keyword
   matches — this is the reveal/lore-drip mechanic.
+- Entry validity is a `validate` error (upstream error severity, U10 parity): an
+  invalid `useRegex` keyword (`dictionary-regex-invalid`), `secondaryKeys` with no
+  primary key (`dictionary-secondary-without-primary`), and an inert entry (empty
+  `key`, not `constant` — `dictionary-entry-inert`). The CRUD post-condition
+  refuses them, so plant such entries by direct write only to test the gate.
 - `position` ∈ `before` | `after` (prompt placement).
 - Use separate books for separate concerns (house rules / reveals / arcs / narrator
   reference). The narrator reference book ("Equipment & Practice" pattern) carries

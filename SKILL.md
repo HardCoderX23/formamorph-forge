@@ -78,7 +78,10 @@ infos — see `reference/FORMAT.md`). Embedded image integrity is analyzed too
 images are `lint` infos — see `reference/FORMAT.md`). Item and content-link
 integrity is analyzed too (a used-up item that becomes a missing item is a
 `validate` error; a link connection resolving to nothing is a `lint` warning —
-see `reference/FORMAT.md`).
+see `reference/FORMAT.md`). The world `format` is gated (newer-than-readable
+content is a `lint` warning; a malformed format is a `validate` error), and
+dictionary entry validity (invalid regex, secondary-without-primary, inert) is a
+`validate` error — see `reference/FORMAT.md`).
 After editing a world someone else also touched, `fmworld diff <old> <new>` gives a
 media-aware node-level change list.
 Source-tree drift: `fmworld srcdiff <file>`; shared-book keyword drift across

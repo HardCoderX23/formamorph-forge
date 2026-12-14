@@ -585,9 +585,12 @@ test("lint covers story-support rules: chips, regexes, thresholds, weather, boun
   // invalid regex entry + secondaryKeys without a primary key
   run("add-dict", file, "--id", "dk", "--name", "DK");
   run("add-entry", file, "--dict", "dk", "--id", "e1", "--name", "A", "--keys", "[unclosed", "--value", "x");
-  run("add-entry", file, "--dict", "dk", "--id", "e2", "--name", "B", "--secondary-keys", "extra", "--value", "y");
+  // e1's useRegex + e2 (secondary-without-primary) are planted by direct write -
+  // U10 promoted both to validate errors, so the CRUD post-condition refuses them
   const dr = w();
-  dr.dictionaries.find((d) => d.id === "dk").entries.find((e) => e.id === "e1").useRegex = true;
+  const dk = dr.dictionaries.find((d) => d.id === "dk");
+  dk.entries.find((e) => e.id === "e1").useRegex = true;
+  dk.entries.push({ id: "e2", name: "B", secondaryKeys: ["extra"], value: "y" });
   writeWorld(file, dr);
   // duplicate descriptor threshold + start above top descriptor
   const d = w();
@@ -601,9 +604,10 @@ test("lint covers story-support rules: chips, regexes, thresholds, weather, boun
   const vr = run("validate", file);
   assert.equal(vr.code, 1);
   assert.match(vr.err, /chip-unknown-placeholder.*nope-1/);
+  // U10: dict regex-invalid + secondary-without-primary are validate errors now
+  assert.match(vr.err, /dictionary-regex-invalid/);
+  assert.match(vr.err, /dictionary-secondary-without-primary/);
   const out = run("lint", file).out;
-  assert.match(out, /not a valid regex/);
-  assert.match(out, /secondaryKeys but no primary key/);
   assert.match(out, /duplicate descriptor threshold/);
   assert.match(out, /starting value 200 sits above the top descriptor/);
 });
@@ -2468,4 +2472,50 @@ test("lint warns a link connection that resolves to nothing (link-connection-bro
   e.link = { connections: { srcRef: locId } };
   writeWorld(file, d);
   assert.ok(!/link-connection-broken/.test(run("lint", file).out));
+});
+
+// ---------- load format gate + dictionary level parity (U9+U10, FINAL audit unit) ----------
+// U9: the world `format` must be a known world format; a format newer than the
+// target app's readable ceiling (15) is newer content - lint warn (upstream
+// assertReadable/NewerContentError parity). U10: dictionary entry validity
+// (regex-invalid, secondary-without-primary, inert) is upstream ERROR severity
+// -> validate errors (were lint warns).
+
+test("lint warns when a world format is newer than the target app reads (U9)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.format = 16; // newer than the readable ceiling (15)
+  writeWorld(file, d);
+  const r = run("lint", file);
+  assert.match(r.out, /format gate.*newer than the target app reads/);
+  // a known readable format does not warn
+  const ok = tmpWorld();
+  const od = ok.w();
+  od.format = 15;
+  writeWorld(ok.file, od);
+  assert.ok(!/format gate/.test(run("lint", ok.file).out));
+});
+
+test("validate rejects a malformed world format (U9)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.format = "fifteen"; // not a number
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /format gate.*not a known world format/);
+});
+
+test("dict-validate rejects an invalid-regex entry and an inert entry (U10)", () => {
+  const { file, d } = tmpDict("Bad Book");
+  const obj = d();
+  obj.entries = [
+    { id: "e1", name: "A", key: ["[unclosed"], value: "x", useRegex: true },
+    { id: "e2", name: "B", key: [], value: "y" },
+  ];
+  writeFileSync(file, JSON.stringify(obj));
+  const r = run("dict-validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /dictionary-regex-invalid/);
+  assert.match(r.err, /dictionary-entry-inert/);
 });

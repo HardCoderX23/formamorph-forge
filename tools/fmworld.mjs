@@ -1358,6 +1358,25 @@ function itemsScan(w) {
   return { errs, warns };
 }
 
+// ---------- load format gate (U9) ----------
+// The world's `format` (numeric content format) must be a known world format; a
+// format newer than the target app's readable ceiling is newer content (needs
+// a Formamorph update) - warn (upstream assertReadable/NewerContentError
+// parity). Known world formats 1-15 (releases 2.17.0-3.10.0); readable ceiling
+// 15. An absent format is left to the app's shape detection (not flagged).
+const WORLD_FORMAT_MAX = 15;
+function formatGate(w) {
+  const errs = [], warns = [];
+  const fmt = w.format;
+  if (fmt === undefined || fmt === null) return { errs, warns };
+  if (typeof fmt !== "number" || !Number.isInteger(fmt) || fmt < 1) {
+    errs.push(`format gate: world format ${JSON.stringify(fmt)} is not a known world format (expected an integer 1-${WORLD_FORMAT_MAX})`);
+  } else if (fmt > WORLD_FORMAT_MAX) {
+    warns.push(`format gate: world format ${fmt} is newer than the target app reads (readable ceiling ${WORLD_FORMAT_MAX}) - newer content, requires a Formamorph update`);
+  }
+  return { errs, warns };
+}
+
 // ---------- validation ----------
 
 function validate(w, { verbose = false } = {}) {
@@ -1551,6 +1570,24 @@ function validate(w, { verbose = false } = {}) {
   // items / link validation (upstream bench parity): a used-up item that becomes
   // a missing item gates here.
   errs.push(...itemsScan(w).errs);
+  // load format gate (U9): an unknown/malformed world format gates here.
+  errs.push(...formatGate(w).errs);
+  // dictionary entry validity (U10: upstream treats these as errors)
+  for (const d of w.dictionaries || []) {
+    for (const en of d.entries || []) {
+      if (!en) continue;
+      if (en.useRegex) {
+        for (const k of en.key || []) {
+          if (typeof k !== "string" || !k.trim()) continue;
+          try { new RegExp(String(k), en.caseSensitive ? "" : "i"); }
+          catch { errs.push(`dictionary-regex-invalid: dictionary ${d.id} entry ${en.id}: keyword "${k}" is not a valid regex`); }
+        }
+      }
+      if (!en.constant && !(en.key || []).some(Boolean) && (en.secondaryKeys || []).some(Boolean)) {
+        errs.push(`dictionary-secondary-without-primary: dictionary ${d.id} entry ${en.id} (${en.name}) has secondaryKeys but no primary key - it can never fire`);
+      }
+    }
+  }
   return { errs, warns };
 }
 
@@ -1830,11 +1867,11 @@ function validateDict(d) {
     else {
       const keys = e.key.filter((k) => typeof k === "string" && k.trim());
       if (keys.length !== e.key.length) errs.push(`${at}: every key must be a non-empty string`);
-      if (keys.length === 0 && !e.constant) warns.push(`${at}: inert - empty key array and not constant, can never fire`);
+      if (keys.length === 0 && !e.constant) errs.push(`dictionary-entry-inert: ${at}: inert - empty key array and not constant, can never fire`);
       if (e.useRegex) {
         for (const k of keys) {
           try { new RegExp(String(k), e.caseSensitive ? "" : "i"); }
-          catch { warns.push(`${at}: keyword "${k}" is not a valid regex`); }
+          catch { errs.push(`dictionary-regex-invalid: ${at}: keyword "${k}" is not a valid regex`); }
         }
       }
       for (const k of keys) {
@@ -2929,6 +2966,8 @@ switch (cmd) {
     infos.push(...mediaScan(w).infos);
     // Items / link validation (U6: upstream bench parity)
     warns.push(...itemsScan(w).warns);
+    // load format gate (U9: upstream bench parity)
+    warns.push(...formatGate(w).warns);
     // locations
     for (const l of w.locations || []) {
       if (!l.imageTags) warns.push(`location ${l.id} has no imageTags`);
@@ -2971,15 +3010,8 @@ switch (cmd) {
     // dictionary: invalid regexes, disabled books, secondary keys without primary
     for (const d of w.dictionaries || []) {
       if (d.enabled === false) infos.push(`dictionary ${d.id} (${d.name}) is disabled - none of its entries fire`);
-      for (const en of d.entries || []) {
-        if (!en.constant && !(en.key || []).some(Boolean) && (en.secondaryKeys || []).some(Boolean)) {
-          warns.push(`dictionary entry ${en.id} (${en.name}) has secondaryKeys but no primary key - it can never fire (app rule dictionary-secondary-without-primary)`);
-        }
-        if (!en.useRegex) continue;
-        for (const k of en.key || []) {
-          try { new RegExp(String(k), en.caseSensitive ? "" : "i"); } catch { warns.push(`dictionary entry ${en.id}: keyword "${k}" is not a valid regex`); }
-        }
-      }
+      // dictionary entry validity (regex-invalid, secondary-without-primary) is a
+      // validate error (U10: upstream error severity) - checked in validate().
     }
     // placeholders / openings / systemPrompt
     for (const ph of w.placeholders || []) if ((ph.values || []).length < 3) warns.push(`placeholder ${ph.id} has <3 values`);
