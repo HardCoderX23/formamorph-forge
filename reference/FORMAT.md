@@ -328,6 +328,29 @@ Images: base64 data-URL strings (`data:image/webp;base64,...` preferred; png/jpe
 accepted). Audio/VRM: `MediaAsset` `{data, type}`. Keep webp + q~80 to hold file size
 (bundled worlds run 3-8 MB; a fully-imaged custom world lands ~3 MB).
 
+## Script code scanning
+
+Scripts (one `{id, name?, timing, code}` box per slot) live on world scripts, world
+and entity stats, traits, items, effects, and world Tool handlers. `fmworld` scans
+all of them statically; findings carry the upstream Formamorph bench rule id for
+traceability.
+
+- `validate` (errors): `script-unknown-stat` — stat/entity lookups (`stats.X`,
+  `owner.stats.X`, `persona.stats.X`, `entities.E.stats.X`) and `.name` comparisons
+  must resolve against the world's stats (code name = authored name with placeholder
+  chips resolved to the placeholder's own name); `script-unknown-body` — literal
+  `.body = "Name"` assignments must match a world Body. Only literal names are
+  scanned: computed keys and template-dynamic strings are out of reach.
+- `lint` (warnings): `script-unknown-media` (media-name literals on media surfaces —
+  `entityImage` & co., `media.image("Name")` — must match a NAMED media entry;
+  runtime-auto-named media cannot be known statically), `script-two-writers` (two or
+  more scripts writing the same stat field at one timing), `script-before-reads-delta`
+  (`.delta` reads at timings where every delta is zero), `script-overrides-trait` (a
+  stat script overwriting a trait value change without reading the stat).
+- `fmworld script-check <file>` runs every script in a Node VM against a best-effort
+  stub surface — a smoke level catching syntax errors, undefined globals, obvious
+  runtime crashes and runaway loops; not the app's real runtime.
+
 ## Import behavior
 
 Worlds are imported from the main menu (or the in-app world editor). Older versions are

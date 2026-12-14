@@ -1673,3 +1673,191 @@ test("sources-status and check default <srcdir> to the sibling src/ directory", 
   assert.equal(run("sources-status", file).code, 0);
   assert.equal(run("check", file).code, 0);
 });
+
+// ---------- script code scanner (upstream bench parity: U1) ----------
+// Static scan of script code across every home (world/stat/trait/item/effect/tool).
+// Findings carry the upstream bench rule id for traceability. Upstream errors
+// (script-unknown-stat, script-unknown-body) are validate errors; upstream
+// warnings (script-unknown-media, script-two-writers, script-before-reads-delta,
+// script-overrides-trait) are lint warnings. `script-check` runs the code in a VM.
+
+const TINY_DATA = "data:image/webp;base64," + readFileSync(join(FIXTURES, "tiny.webp")).toString("base64");
+
+function scriptWorld(mutator, name = "Script World") {
+  const { dir, file, w } = tmpWorld(name);
+  const j = w();
+  j.stats = [{ id: "st-anima", name: "Anima", type: "number", description: "", min: 0, max: 100,
+    value: 50, starting: 50, regen: 0, descriptors: [] }];
+  mutator(j);
+  writeWorld(file, j);
+  return { dir, file, w: () => JSON.parse(readFileSync(file, "utf8")) };
+}
+
+const statScript = (code, timing = "before", id = "sc-1") =>
+  [{ id, timing, code }];
+
+test("validate rejects unknown stat references in script code", () => {
+  // stats route: unknown stat name
+  const { file } = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("stats.Ghost.value = 1;");
+  });
+  let r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /script-unknown-stat/);
+  assert.match(r.err, /Ghost/);
+  // known stat passes
+  const ok = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("stats.Anima.value += 1;");
+  });
+  assert.equal(run("validate", ok.file).code, 0);
+  // entities route: unknown entity, and unknown stat on a known entity
+  const ent = scriptWorld((j) => {
+    j.entities.push({ id: "ent-mira", name: "Mira", type: "Person", stats: [{ id: "st-vit", name: "Vitality", type: "number", description: "", min: 0, max: 10, value: 5, starting: 5, regen: 0, descriptors: [] }] });
+    j.stats[0].scripts = statScript("entities.Ghost.stats.Anima.value = 1; entities.Mira.stats.Nothing.value = 1;");
+  });
+  r = run("validate", ent.file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /unknown entity "Ghost"/);
+  assert.match(r.err, /unknown stat "Nothing"/);
+  // persona route: no playable persona has the stat
+  const per = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("persona.stats.Ghost.value = 1;");
+  });
+  r = run("validate", per.file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /no playable persona has stat "Ghost"/);
+  // .name comparison against an unknown stat name
+  const cmp = scriptWorld((j) => {
+    j.stats[0].scripts = statScript('if (stats.Anima.name === "Ghost") {}');
+  });
+  r = run("validate", cmp.file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /script-unknown-stat/);
+  assert.match(r.err, /"Ghost"/);
+});
+
+test("validate rejects unknown body assignments in script code", () => {
+  const { file } = scriptWorld((j) => {
+    j.stats[0].scripts = statScript('persona.body = "Ghost Form";');
+  });
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /script-unknown-body/);
+  assert.match(r.err, /Ghost Form/);
+  // a known Body name passes; computed names are skipped
+  const ok = scriptWorld((j) => {
+    j.bodies = [{ id: "bd-1", name: "Ghost Form" }];
+    j.stats[0].scripts = statScript('persona.body = "Ghost Form"; const n = "X"; persona.body = n;');
+  });
+  assert.equal(run("validate", ok.file).code, 0);
+});
+
+test("script scanner covers every script home (world script + tool handler)", () => {
+  const { file } = scriptWorld((j) => {
+    j.scripts = [{ id: "ws-1", timing: "before", code: "stats.Ghost.value = 1;" }];
+    j.tools = [{ id: "tl-1", name: "bad_tool", description: "d", params: [],
+      handler: { kind: "script", timing: "call", code: "stats.Ghost.value = 1;" } }];
+  });
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /script-unknown-stat/);
+  // both homes flagged: world script + tool handler
+  const hits = (r.err.match(/script-unknown-stat/g) || []).length;
+  assert.ok(hits >= 2, `expected findings from world script and tool handler, got ${hits}`);
+});
+
+test("lint warns unknown media names in script code", () => {
+  const { file } = scriptWorld((j) => {
+    j.stats[0].scripts = statScript('persona.entityImage = "Nope Look";');
+  });
+  const r = run("lint", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /script-unknown-media/);
+  assert.match(r.out, /Nope Look/);
+  // a named media entry passes
+  const ok = scriptWorld((j) => {
+    j.entities.find((e) => e.customPersona).images = [{ data: TINY_DATA, name: "Nope Look" }];
+    j.stats[0].scripts = statScript('persona.entityImage = "Nope Look";');
+  });
+  const r2 = run("lint", ok.file);
+  assert.ok(!/script-unknown-media/.test(r2.out), "named media must not warn");
+});
+
+test("lint warns two writers on the same stat field at one timing", () => {
+  const { file } = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("stats.Anima.value = 1;");
+    j.stats.push({ id: "st-vit", name: "Vitality", type: "number", description: "", min: 0, max: 10,
+      value: 5, starting: 5, regen: 0, descriptors: [],
+      scripts: statScript("stats.Anima.value = 2;", "before", "sc-2") });
+  });
+  const r = run("lint", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /script-two-writers/);
+  // a different timing is not a collision
+  const split = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("stats.Anima.value = 1;", "before");
+    j.stats.push({ id: "st-vit", name: "Vitality", type: "number", description: "", min: 0, max: 10,
+      value: 5, starting: 5, regen: 0, descriptors: [],
+      scripts: statScript("stats.Anima.value = 2;", "after", "sc-2") });
+  });
+  assert.ok(!/script-two-writers/.test(run("lint", split.file).out));
+});
+
+test("lint warns before-timing scripts that read delta", () => {
+  const { file } = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("const d = stats.Anima.delta;");
+  });
+  const r = run("lint", file);
+  assert.match(r.out, /script-before-reads-delta/);
+  const after = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("const d = stats.Anima.delta;", "after");
+  });
+  assert.ok(!/script-before-reads-delta/.test(run("lint", after.file).out));
+});
+
+test("lint warns a script that overrides a trait stat change", () => {
+  const { file } = scriptWorld((j) => {
+    j.traitGroups = [{ id: "tg-1", name: "G", order: 1, minPicks: 0, maxPicks: 1 }];
+    j.traits = [{ id: "tr-1", name: "T1", groupId: "tg-1", order: 1,
+      modifiers: [{ id: "m-1", kind: "stat", statId: "st-anima", facet: "value", amount: 5 }] }];
+    // absolute write, no self read -> overrides the trait change
+    j.stats[0].scripts = statScript("self.value = 50;");
+  });
+  const r = run("lint", file);
+  assert.match(r.out, /script-overrides-trait/);
+  // a box that reads the stat itself recomputes from the current value -> exempt
+  const keeps = scriptWorld((j) => {
+    j.traitGroups = [{ id: "tg-1", name: "G", order: 1, minPicks: 0, maxPicks: 1 }];
+    j.traits = [{ id: "tr-1", name: "T1", groupId: "tg-1", order: 1,
+      modifiers: [{ id: "m-1", kind: "stat", statId: "st-anima", facet: "value", amount: 5 }] }];
+    j.stats[0].scripts = statScript("self.value = self.value + 1;");
+  });
+  assert.ok(!/script-overrides-trait/.test(run("lint", keeps.file).out));
+});
+
+test("script-check runs script code in a VM and reports failures", () => {
+  const clean = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("self.value = self.value + stats.Anima.value * 2;");
+  });
+  let r = run("script-check", clean.file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /ok/);
+  // syntax error
+  const broken = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("self.value = (;", "before", "sc-bad");
+  });
+  r = run("script-check", broken.file);
+  assert.equal(r.code, 1);
+  assert.match(r.out + r.err, /sc-bad|SyntaxError|Unexpected/i);
+  // unknown global
+  const globalMiss = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("notAGlobal.foo = 1;");
+  });
+  r = run("script-check", globalMiss.file);
+  assert.equal(r.code, 1);
+  assert.match(r.out + r.err, /notAGlobal|ReferenceError/i);
+  // world without scripts: clean pass
+  const plain = tmpWorld("Plain World");
+  r = run("script-check", plain.file);
+  assert.equal(r.code, 0, r.err);
+});

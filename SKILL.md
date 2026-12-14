@@ -64,8 +64,11 @@ Selectors: `overview stat: loc: ent: dict: entry: trait: group: opening: update:
 
 Before restructuring or deleting anything, run `fmworld refs <file> <selector>` for
 inbound references and `fmworld lint <file>` for quality warnings (thin descriptors,
-missing imageTags, isolated locations, thin lorebooks). After editing a world someone
-else also touched, `fmworld diff <old> <new>` gives a media-aware node-level change list.
+missing imageTags, isolated locations, thin lorebooks). Worlds with scripts: `lint`
+also scans script code (unknown stat/body/media refs, two-writers, delta reads,
+trait overrides) and `fmworld script-check <file>` smoke-runs every script in a VM.
+After editing a world someone else also touched, `fmworld diff <old> <new>` gives a
+media-aware node-level change list.
 Source-tree drift: `fmworld srcdiff <file>`; shared-book keyword drift across
 worlds: `fmworld kb-parity <files...>` (both detailed in `reference/FORMAT.md`).
 
@@ -188,7 +191,8 @@ stay private in the work area. Full format: `reference/SOURCE-FORMAT.md`.
 After the last change: `fmworld validate <file> --verbose`, then
 `fmworld lint <file> --fail-on-warns` (zero warnings) - or, for a world
 authored from `src/`, the bundled `fmworld check <file>` (validate + lint +
-src-sync). Then tell the user the
+src-sync); worlds carrying scripts also get `fmworld script-check <file>`
+(VM smoke run). Then tell the user the
 file path and that it imports from the Formamorph main menu. Note anything the user
 may want to tune in-app (names, thumbnails, tone of the systemPrompt).
 

@@ -10,6 +10,7 @@ import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readd
 import { execFileSync, spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import YAML from "yaml";
 
 // ---------- helpers ----------
@@ -216,6 +217,471 @@ function resolve(w, sel) {
   }
 }
 
+// ---------- script code scanner ----------
+// Static scan of script code across every home that can hold scripts: world
+// scripts, world + entity stats, traits, items, effects, tool handlers. Findings
+// carry the upstream Formamorph bench rule id for traceability. Upstream errors
+// (script-unknown-stat, script-unknown-body) are validate errors; upstream
+// warnings (script-unknown-media, script-two-writers, script-before-reads-delta,
+// script-overrides-trait) are lint warnings. `fmworld script-check` runs the
+// code in a Node VM as a separate level. Only literal names count: computed
+// keys, template-dynamic strings and regex literals containing quotes are out
+// of reach by design (the scan blanks comments + string bodies first).
+
+const SCANNED_STAT_FIELDS = ["value", "min", "max", "regen", "hidden"];
+const MEDIA_FIELDS = ["entityImage", "entitySound", "locationImage", "locationAmbience", "image", "sound", "ambientSound", "thumbnail", "backdrop", "bgm"];
+
+// Blank comments and string bodies in one pass, so a quote inside a comment
+// never hides code and a code-looking string never invents one. Member bracket
+// keys and template ${} code are kept (they are code, not text).
+function blankCode(code) {
+  let out = "";
+  let i = 0;
+  const n = code.length;
+  while (i < n) {
+    const c = code[i];
+    if (c === "/" && code[i + 1] === "/") {
+      while (i < n && code[i] !== "\n") { out += " "; i += 1; }
+      continue;
+    }
+    if (c === "/" && code[i + 1] === "*") {
+      out += "  "; i += 2;
+      while (i < n && !(code[i] === "*" && code[i + 1] === "/")) { out += code[i] === "\n" ? "\n" : " "; i += 1; }
+      if (i < n) { out += "  "; i += 2; }
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      const quote = c;
+      const isKey = /[\w$\]]\s*(?:\?\.\s*)?\[\s*$/.test(code.slice(Math.max(0, i - 40), i)) && /^\s*\]/.test(code.slice(i + 1, i + 20));
+      out += quote; i += 1;
+      if (isKey) {
+        // member bracket key: keep the literal (its segments are scanned)
+        while (i < n) {
+          if (code[i] === "\\") { out += code[i] + (code[i + 1] ?? ""); i += 2; continue; }
+          if (code[i] === quote) { out += quote; i += 1; break; }
+          out += code[i] === "\n" ? "\n" : code[i]; i += 1;
+        }
+        continue;
+      }
+      // ordinary string: blank the body, keep template ${} code
+      while (i < n) {
+        if (code[i] === "\\") { out += "  "; i += 2; continue; }
+        if (code[i] === quote) { out += quote; i += 1; break; }
+        if (quote === "`" && code[i] === "$" && code[i + 1] === "{") {
+          out += "${"; i += 2;
+          let depth = 1;
+          while (i < n && depth > 0) {
+            if (code[i] === "{") depth += 1;
+            else if (code[i] === "}") depth -= 1;
+            if (depth > 0) out += code[i];
+            i += 1;
+          }
+          out += "}";
+          continue;
+        }
+        out += code[i] === "\n" ? "\n" : " "; i += 1;
+      }
+      continue;
+    }
+    out += c; i += 1;
+  }
+  return out;
+}
+
+const MEMBER_SEG = String.raw`(?:\s*\.\s*[A-Za-z_$][\w$]*|\s*\[\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\])`;
+const LOOKUP_SEG = String.raw`(?:\s*\??\.\s*[A-Za-z_$][\w$]*|\s*(?:\?\.\s*)?\[\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\])`;
+const ASSIGN_OP = String.raw`(?:\*\*|>>>|<<|>>|&&|\|\||\?\?|[-+*/%&|^])?=(?!=)`;
+const WRITE_RE = new RegExp(String.raw`(^|[^\w$.])\b(self|stats|owner|persona|entities)((?:${MEMBER_SEG})+)(?:\s*(${ASSIGN_OP})|\s*(\+\+|--))`, "g");
+const LOOKUP_RE = new RegExp(String.raw`(?<![\w$.])(stats|owner|persona|entities)((?:${LOOKUP_SEG})+)(\s*\()?`, "g");
+
+function chainSegments(chain) {
+  const out = [];
+  const re = /\.\s*([A-Za-z_$][\w$]*)|\[\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')\s*\]/g;
+  for (const m of chain.matchAll(re)) {
+    const key = m[1] ?? m[2] ?? m[3] ?? "";
+    out.push(m[1] !== undefined ? key : key.replace(/\\(.)/g, "$1"));
+  }
+  return out;
+}
+
+function writeOf(root, segments) {
+  const field = segments[segments.length - 1];
+  if (!SCANNED_STAT_FIELDS.includes(field)) return null;
+  if (root === "self") return segments.length === 1 ? { root, stat: null, field } : null;
+  if (root === "stats") return segments.length === 2 ? { root, stat: segments[0], field } : null;
+  if (root === "entities") return segments.length === 4 && segments[1] === "stats" ? { root, entity: segments[0], stat: segments[2], field } : null;
+  return segments.length === 3 && segments[0] === "stats" ? { root, stat: segments[1], field } : null; // owner/persona
+}
+
+function scanStatWrites(code) {
+  const writes = [];
+  for (const m of code.matchAll(WRITE_RE)) {
+    const [, , root, chain, op, postfix] = m;
+    if (!op && !postfix) continue; // a bare read is not a write
+    const segments = chainSegments(chain);
+    const wr = writeOf(root, segments);
+    if (wr) writes.push(wr);
+  }
+  return writes;
+}
+
+function lookupOf(root, segments, call) {
+  if (root === "stats") {
+    if (!segments.length || (call && segments.length === 1)) return null; // stats.find(...) names no stat
+    return { root, stat: segments[0] };
+  }
+  if (root === "entities") {
+    return segments.length >= 3 && segments[1] === "stats" ? { root, entity: segments[0], stat: segments[2] } : null;
+  }
+  return segments.length >= 2 && segments[0] === "stats" ? { root, stat: segments[1] } : null; // owner/persona
+}
+
+function scanStatLookups(code) {
+  const lookups = [];
+  for (const m of code.matchAll(LOOKUP_RE)) {
+    const [, root, chain, call] = m;
+    const segments = chainSegments(chain);
+    const lookup = lookupOf(root, segments, call !== undefined);
+    if (lookup) lookups.push(lookup);
+  }
+  return lookups;
+}
+
+// `.name` comparisons in either direction name a stat by literal; template
+// literals with ${} are dynamic and skipped. Run on RAW code (the literals are
+// strings the blanked pass would erase); a commented-out comparison can match
+// (accepted heuristic).
+const NAME_THEN_LITERAL = /[\w$]+(?:\??\.[\w$]+)*\??\.name\s*[!=]==?\s*(["'`])((?:\\.|(?!\1)[^\\\n\r])*)\1/g;
+const LITERAL_THEN_NAME = /(["'`])((?:\\.|(?!\1)[^\\\n\r])*)\1\s*[!=]==?\s*[\w$]+(?:\??\.[\w$]+)*\??\.name/g;
+function comparedStatNames(code) {
+  return [NAME_THEN_LITERAL, LITERAL_THEN_NAME]
+    .flatMap((re) => [...code.matchAll(re)].map((m) => m[2]))
+    .filter((s) => s && !s.includes("${"))
+    .map((s) => s.replace(/\\(.)/g, "$1"));
+}
+
+// Literal Body names assigned to a `.body` (persona/owner/entities.X); computed
+// names skipped. Raw code (the literals are strings).
+const BODY_WRITE_RE = /(?:\b(?:persona|owner)|\bentities(?:\.[\w$]+|\[\s*(?:"[^"]*"|'[^']*')\s*\]))\??\.body\s*=(?!=)\s*(["'`])((?:\\.|(?!\1)[^\\\n\r])*)\1/g;
+function assignedBodyNames(code) {
+  return [...code.matchAll(BODY_WRITE_RE)]
+    .map((m) => m[2])
+    .filter((s) => !s.includes("${"))
+    .map((s) => s.replace(/\\(.)/g, "$1"));
+}
+
+// Media-name string literals: assignments to a media field on a media owner
+// (entities.X/persona/owner/locations.X/location/world/items.X) and
+// media.image("name")/media.sound("name") calls. Raw code (the literals are
+// strings). Statically the known set is the world's NAMED media (image entries
+// with a name, named sounds, bgm); runtime-auto-named media cannot be known.
+const MEDIA_ENT = String.raw`(?:entities|locations|items)(?:\.[\w$]+|\[\s*(?:"[^"]*"|'[^']*')\s*\])|persona|owner|location|world`;
+const MEDIA_FIELD_ASSIGN_RE = new RegExp(String.raw`\b(?:${MEDIA_ENT})\??\.(?:${MEDIA_FIELDS.join("|")})\s*=(?!=)\s*(["'])((?:\\.|(?!\1)[^\\\n\r])*)\1`, "g");
+const MEDIA_CALL_RE = /\bmedia\s*\.\s*(?:image|sound)\s*\(\s*(["'])((?:\\.|(?!\1)[^\\\n\r])*)\1\s*\)/g;
+function mediaNameLiterals(code) {
+  const out = [];
+  for (const re of [MEDIA_FIELD_ASSIGN_RE, MEDIA_CALL_RE]) {
+    for (const m of code.matchAll(re)) {
+      const s = m[2];
+      if (s && !s.includes("${")) out.push(s.replace(/\\(.)/g, "$1"));
+    }
+  }
+  return [...new Set(out)];
+}
+
+// A read of a stat's `delta` (member read or bracket key; a bare `delta`
+// identifier is the author's own variable and does not count). Run on blanked
+// code.
+const DELTA_READ_RE = /\??\.\s*delta\b|\[\s*(["'`])delta\1\s*\]/;
+
+// The code name a stat/trait is reached by in scripts: the authored name, with
+// placeholder chips resolved to the placeholder's own name (a chip no
+// placeholder answers reads as nothing), spacing settled.
+function statCodeName(name, placeholders) {
+  if (!name) return "";
+  if (!name.includes("{{")) return name;
+  const byId = new Map(placeholders.map((p) => [p.id, p.name]));
+  return name.replace(/\{\{ph:([^:}]+)(?::[^}]*)?\}\}/g, (_, id) => byId.get(id) ?? "")
+    .replace(/\s+/g, " ").trim();
+}
+
+function knownStats(w) {
+  const placeholders = [
+    ...(w.placeholders || []),
+    ...(w.entities || []).flatMap((e) => e.placeholders || []),
+    ...(w.dictionaries || []).flatMap((d) => (d.entries || []).flatMap((e) => e.placeholders || [])),
+  ];
+  const world = new Map();
+  for (const s of w.stats || []) world.set(statCodeName(s.name, placeholders), s);
+  const byEntity = new Map();
+  for (const e of w.entities || []) {
+    const m = new Map();
+    for (const s of e.stats || []) m.set(statCodeName(s.name, placeholders), s);
+    byEntity.set(e.id, m);
+  }
+  const playable = new Set();
+  let personaEntityId = null;
+  for (const e of w.entities || []) {
+    if (e.customPersona) personaEntityId = e.id;
+    if (e.customPersona || e.persona === true) {
+      for (const s of e.stats || []) playable.add(statCodeName(s.name, placeholders));
+    }
+  }
+  return { world, byEntity, playable, personaEntityId };
+}
+
+function knownMediaNames(w) {
+  const names = new Set();
+  const addMedia = (m) => { if (m && typeof m === "object" && typeof m.name === "string" && m.name.trim()) names.add(m.name); };
+  for (const e of w.entities || []) {
+    for (const im of e.images || []) if (im && typeof im === "object" && typeof im.name === "string") names.add(im.name);
+    addMedia(e.sound);
+  }
+  for (const l of w.locations || []) {
+    for (const im of l.images || []) if (im && typeof im === "object" && typeof im.name === "string") names.add(im.name);
+    addMedia(l.ambientSound);
+  }
+  addMedia((w.worldOverview || {}).bgm);
+  return names;
+}
+
+// Every script in the world, with its home label and home object for routing.
+function scriptInventory(w) {
+  const out = [];
+  const add = (home, homeLabel, timing, code, ref = null) => {
+    if (typeof code === "string" && code.trim() !== "") out.push({ home, homeLabel, timing, code, ref });
+  };
+  for (const s of w.scripts || []) add("world", "world script", s.timing, s.code, s);
+  for (const st of w.stats || []) {
+    for (const s of st.scripts || []) add("stat", `stat "${st.name}"`, s.timing, s.code, st);
+  }
+  for (const e of w.entities || []) {
+    for (const st of e.stats || []) {
+      for (const s of st.scripts || []) add("stat", `stat "${st.name}" of entity "${e.name}"`, s.timing, s.code, st);
+    }
+  }
+  for (const t of w.traits || []) for (const s of t.scripts || []) add("trait", `trait "${t.name}"`, s.timing, s.code, t);
+  for (const it of w.items || []) for (const s of it.scripts || []) add("item", `item "${it.name}"`, s.timing, s.code, it);
+  for (const ef of w.effects || []) for (const s of ef.scripts || []) add("effect", `effect "${ef.name}"`, s.timing, s.code, ef);
+  for (const t of w.tools || []) {
+    const h = t.handler || {};
+    if (h.kind === "script") add("tool", `tool "${t.name}"`, h.timing, h.code, t);
+  }
+  return out;
+}
+
+// Route a scanned write to a stable target identity (or null when it resolves
+// to no known stat - unknown-stat already reports that).
+function routeWrite(sc, wr, known) {
+  if (wr.root === "self") return sc.home === "stat" && sc.ref?.id ? `w:${sc.ref.id}` : null;
+  if (wr.root === "stats") {
+    const s = known.world.get(wr.stat);
+    return s?.id ? `w:${s.id}` : null;
+  }
+  if (wr.root === "entities") {
+    const e = (known.entityByName || new Map()).get(wr.entity);
+    if (!e) return null;
+    const s = known.byEntity.get(e.id)?.get(wr.stat);
+    return s?.id ? `e:${e.id}:${s.id}` : null;
+  }
+  if (wr.root === "persona") {
+    const s = known.personaEntityId ? known.byEntity.get(known.personaEntityId)?.get(wr.stat) : null;
+    return s?.id ? `e:${known.personaEntityId}:${s.id}` : null;
+  }
+  // owner: the script's home owner entity, when it has one
+  const ownerId = sc.ownerId ?? null;
+  if (ownerId) {
+    const s = known.byEntity.get(ownerId)?.get(wr.stat);
+    return s?.id ? `e:${ownerId}:${s.id}` : null;
+  }
+  return null;
+}
+
+// Whether a stat's own script box reads the stat itself (a self-field read,
+// or a lookup of the stat's own code name) - a box that reads itself may be
+// recomputing from the current value instead of erasing a trait change.
+function codeReadsStatSelf(code, statName) {
+  const blanked = blankCode(code);
+  let occurrences = 0;
+  for (const _ of blanked.matchAll(/\bself\s*\??\.\s*(?:value|min|max|regen|hidden)\b/g)) occurrences += 1;
+  const selfWrites = scanStatWrites(blanked).filter((wr) => wr.root === "self").length;
+  if (occurrences - selfWrites > 0) return true;
+  for (const { stat } of scanStatLookups(blanked)) {
+    if (stat === statName) return true;
+  }
+  return false;
+}
+
+// The static rule pass: {errs, warns} with upstream bench rule ids in messages.
+function scriptStaticScan(w) {
+  const errs = [], warns = [];
+  const scripts = scriptInventory(w);
+  if (!scripts.length) return { errs, warns };
+  const known = knownStats(w);
+  known.entityByName = new Map((w.entities || []).map((e) => [e.name, e]));
+  // owner entity per stat-script home (entity stats), for owner-route + routing
+  // (stored on the inventory entry, never on the world object)
+  const ownerOfStat = new Map();
+  for (const e of w.entities || []) for (const st of e.stats || []) ownerOfStat.set(st.id, e.id);
+  for (const sc of scripts) {
+    if (sc.home === "stat") sc.ownerId = ownerOfStat.get(sc.ref.id) ?? null;
+  }
+  const entityNames = known.entityByName;
+  const bodyNames = new Set((w.bodies || []).map((b) => b.name));
+  const mediaNames = knownMediaNames(w);
+  for (const sc of scripts) {
+    const ref = `${sc.homeLabel} (${sc.timing})`;
+    const blanked = blankCode(sc.code);
+    const ownerStats = sc.home === "stat" && sc.ownerId ? known.byEntity.get(sc.ownerId) : null;
+    const ownerKnows = (name) => (ownerStats ? ownerStats.has(name) : false);
+    for (const { root, entity, stat } of scanStatLookups(blanked)) {
+      if (root === "stats") {
+        if (!known.world.has(stat)) errs.push(`script-unknown-stat: ${ref}: unknown stat "${stat}" (stats lookup)`);
+      } else if (root === "entities") {
+        if (!entityNames.has(entity)) errs.push(`script-unknown-stat: ${ref}: unknown entity "${entity}" (entities lookup)`);
+        else if (!known.byEntity.get(entityNames.get(entity).id)?.has(stat)) errs.push(`script-unknown-stat: ${ref}: unknown stat "${stat}" on entity "${entity}"`);
+      } else if (root === "persona") {
+        if (!known.playable.has(stat)) errs.push(`script-unknown-stat: ${ref}: no playable persona has stat "${stat}" (persona lookup)`);
+      } else if (root === "owner") {
+        if (!ownerKnows(stat)) errs.push(`script-unknown-stat: ${ref}: owner does not have stat "${stat}" (owner lookup)`);
+      }
+    }
+    for (const name of comparedStatNames(sc.code)) {
+      if (!known.world.has(name) && !ownerKnows(name)) errs.push(`script-unknown-stat: ${ref}: unknown stat name "${name}" (.name comparison)`);
+    }
+    for (const name of assignedBodyNames(sc.code)) {
+      if (!bodyNames.has(name)) errs.push(`script-unknown-body: ${ref}: assigns unknown Body "${name}" to .body`);
+    }
+    for (const name of mediaNameLiterals(sc.code)) {
+      if (!mediaNames.has(name)) warns.push(`script-unknown-media: ${ref}: unknown media name "${name}"`);
+    }
+    if (sc.timing === "before" && DELTA_READ_RE.test(blanked)) {
+      warns.push(`script-before-reads-delta: ${ref}: reads .delta at a timing where every delta is zero (runs before the AI and before Regen)`);
+    }
+  }
+  // two-writers: two or more scripts writing the same stat field at one timing
+  const groups = new Map();
+  for (const sc of scripts) {
+    for (const wr of scanStatWrites(blankCode(sc.code))) {
+      const target = routeWrite(sc, wr, known);
+      if (!target) continue;
+      const key = JSON.stringify([sc.timing, target, wr.field]);
+      const g = groups.get(key) ?? { timing: sc.timing, target, field: wr.field, writers: new Set() };
+      g.writers.add(sc.homeLabel);
+      groups.set(key, g);
+    }
+  }
+  for (const g of groups.values()) {
+    if (g.writers.size >= 2) {
+      warns.push(`script-two-writers: ${[...g.writers].join("; ")} write stat field "${g.field}" at timing "${g.timing}" (${g.target}) - the later write wins`);
+    }
+  }
+  // overrides-trait: a trait value change on a stat whose scripts overwrite it
+  // without reading the stat (the delta is erased)
+  const statsById = new Map((w.stats || []).map((s) => [s.id, s]));
+  const seen = new Set();
+  for (const t of w.traits || []) {
+    for (const m of t.modifiers || []) {
+      const isStat = m.kind === "stat" || (m.kind === undefined && m.statId !== undefined);
+      if (!isStat || m.facet !== "value" || !m.statId || !m.amount) continue;
+      const stat = statsById.get(m.statId);
+      if (!stat) continue; // unknown statId: the trait-modifier check already reports it
+      const key = `${stat.id}:${t.id}`;
+      if (seen.has(key)) continue;
+      const guilty = scripts.filter((sc) => sc.home === "stat" && sc.ref?.id === stat.id
+        && scanStatWrites(blankCode(sc.code)).length > 0
+        && !codeReadsStatSelf(sc.code, stat.name));
+      if (guilty.length) {
+        seen.add(key);
+        const boxes = guilty.map((sc) => `${sc.homeLabel} (${sc.timing})`).join("; ");
+        warns.push(`script-overrides-trait: stat "${stat.name}": a script overwrites the value change of trait "${t.name}" (${m.amount > 0 ? "+" : ""}${m.amount}) without reading the stat - the trait delta is lost; ${boxes}`);
+      }
+    }
+  }
+  return { errs, warns };
+}
+
+// Best-effort sandbox surface for `fmworld script-check`: stub globals built
+// from the world's own content. This is a smoke harness (syntax errors,
+// undefined references, obvious runtime crashes, runaway loops) - not the app's
+// real runtime; the stubs are minimal and documented as such.
+function scriptSandbox(sc, w) {
+  const known = knownStats(w);
+  const statStub = (s) => ({
+    id: s?.id, name: s?.name, value: s?.value ?? 0, min: s?.min ?? 0, max: s?.max ?? 0,
+    starting: s?.starting ?? 0, regen: s?.regen ?? 0, hidden: !!s?.hidden, delta: 0,
+    descriptors: s?.descriptors || [],
+  });
+  const entityStub = (e) => {
+    if (!e) return null;
+    const es = {};
+    for (const [codeName, s] of known.byEntity.get(e.id) || []) es[codeName] = statStub(s);
+    const ph = {};
+    for (const p of e.placeholders || []) ph[p.name] = { id: p.id, name: p.name, value: "", pin: () => {} };
+    return { id: e.id, name: e.name, type: e.type, kind: e.kind, stats: es, placeholders: ph, move: () => {} };
+  };
+  const entities = {};
+  for (const e of w.entities || []) entities[e.name] = entityStub(e);
+  const personaEnt = (w.entities || []).find((e) => e.customPersona) || (w.entities || []).find((e) => e.persona === true) || null;
+  const stats = {};
+  for (const [codeName, s] of known.world) stats[codeName] = statStub(s);
+  const placeholders = {};
+  for (const p of w.placeholders || []) placeholders[p.name] = { id: p.id, name: p.name, value: "", pin: () => {}, children: [] };
+  const traits = {};
+  for (const t of w.traits || []) traits[t.name] = { id: t.id, name: t.name, groupId: t.groupId, enabled: false };
+  const locations = {};
+  for (const l of w.locations || []) locations[l.name] = { id: l.id, name: l.name, move: () => {} };
+  const starting = (w.locations || []).find((l) => l.isStarting) || (w.locations || [])[0] || null;
+  const dictionaries = {};
+  for (const d of w.dictionaries || []) dictionaries[d.name] = { id: d.id, name: d.name, entries: [] };
+  const items = {};
+  for (const it of w.items || []) items[it.name] = { id: it.id, name: it.name, give: () => {}, instances: [] };
+  const currencies = {};
+  for (const c of w.currencies || []) currencies[c.name] = { id: c.id, name: c.name, balance: 0 };
+  let self = null;
+  let owner = null;
+  if (sc.home === "stat") {
+    self = statStub(sc.ref);
+    owner = sc.ownerId ? entityStub((w.entities || []).find((e) => e.id === sc.ownerId)) : null;
+  } else if (sc.home === "trait" && sc.ref) {
+    self = { id: sc.ref.id, name: sc.ref.name, groupId: sc.ref.groupId, enabled: false };
+  } else if (sc.home === "item" && sc.ref) {
+    self = { id: sc.ref.id, name: sc.ref.name };
+  } else if (sc.home === "effect" && sc.ref) {
+    self = { id: sc.ref.id, name: sc.ref.name, tags: sc.ref.tags || [], hoursLeft: 0 };
+  }
+  // tool args: enum params get their first option so the code path proceeds
+  const args = {};
+  if (sc.home === "tool" && sc.ref) {
+    for (const p of sc.ref.params || []) args[p.name] = p.type === "enum" ? (p.options || [])[0] ?? null : null;
+  }
+  return {
+    self, owner, stats, entities, persona: entityStub(personaEnt),
+    memories: { pin: () => {}, append: () => {}, entries: [] },
+    notes: "", placeholders, traits,
+    location: starting ? locations[starting.name] : null, locations,
+    dictionaries, items, currencies,
+    clock: { day: 1, daypart: "morning", hour: 8, minute: 0, deltaHours: 0, elapsedHours: 0, previous: { day: 1, daypart: "morning", hour: 8, minute: 0 }, advance: () => {} },
+    turn: { action: "", number: 1, narration: "", choices: [] },
+    opening: null,
+    discover: () => {},
+    player: { tell: () => {}, toast: () => {}, show: () => {}, confirm: () => null, ask: () => null, input: () => null },
+    args,
+    math: Math, json: JSON, number: Number, string: String, boolean: Boolean, array: Array, object: Object, date: Date,
+    parseInt, parseFloat, isNaN, isFinite, nan: NaN, infinity: Infinity,
+  };
+}
+
+function runScriptInVm(sc, w) {
+  const sandbox = scriptSandbox(sc, w);
+  try {
+    runInNewContext(`(function () {\n${sc.code}\n})()`, sandbox, { timeout: 2000, filename: `${sc.homeLabel} (${sc.timing})` });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e).slice(0, 300) };
+  }
+}
+
 // ---------- validation ----------
 
 function validate(w, { verbose = false } = {}) {
@@ -407,6 +873,10 @@ function validate(w, { verbose = false } = {}) {
     const nImg = (w.locations || []).filter((l) => l.images?.length).length + (w.entities || []).filter((e) => e.images?.length).length + (w.worldOverview?.thumbnail ? 1 : 0);
     console.log(`embedded media: ${nImg}`);
   }
+  // script code scanner (upstream bench parity): unknown stat/body references
+  // are app-fatal-class referential errors, so they gate here (and every
+  // mutating command's post-condition runs through this same validate).
+  errs.push(...scriptStaticScan(w).errs);
   return { errs, warns };
 }
 
@@ -1844,6 +2314,8 @@ switch (cmd) {
       const sdir = typeof flags.sources === "string" ? flags.sources : flags.sources[0];
       for (const m of sourceTreeIssues(sdir)) warns.push(m);
     }
+    // script code scanner (upstream bench parity): the upstream-warning rules
+    warns.push(...scriptStaticScan(w).warns);
     console.log(warns.length ? warns.map((x) => "warn: " + x).join("\n") : "lint: no warnings");
     for (const x of infos) console.log("info: " + x);
     if (flags.strict && (warns.length || infos.length)) process.exit(1);
@@ -2383,6 +2855,25 @@ switch (cmd) {
     console.log("check: GREEN (validate + lint + src sync)");
     break;
   }
+  case "script-check": {
+    // Run every script in the world through a Node VM with a best-effort stub
+    // surface: catches syntax errors, undefined globals, obvious runtime
+    // crashes and runaway loops. A smoke level, not the app's real runtime;
+    // the static rules (validate/lint) carry the referential checks.
+    if (!file) die("usage: fmworld script-check <world.json>");
+    const w = loadWorld(file);
+    const scripts = scriptInventory(w);
+    if (!scripts.length) { console.log(`script-check: no scripts in ${basename(file)}`); break; }
+    let failures = 0;
+    for (const sc of scripts) {
+      const res = runScriptInVm(sc, w);
+      if (res.ok) console.log(`ok: ${sc.homeLabel} (${sc.timing})`);
+      else { failures += 1; console.log(`ERROR: ${sc.homeLabel} (${sc.timing}): ${res.error}`); }
+    }
+    if (failures) { console.error(`script-check: ${failures} of ${scripts.length} script(s) failed`); process.exit(1); }
+    console.log(`script-check: ${scripts.length} script(s), all clean`);
+    break;
+  }
   default:
     console.log(`fmworld — Formamorph world CLI
 
@@ -2415,6 +2906,7 @@ switch (cmd) {
   rm <file> <selector> [--cascade]        (cleans references; refuses starting loc / persona)
   pick <file> <selector> <index>          move images[index] to the head (displayed image)
   lint <file> [--strict]                  quality warnings bench (warnings only by default)
+  script-check <file>                     run every script in a VM (smoke level)
   refs <file> <selector>                  inbound references to a node
   diff <fileA> <fileB>                    media-aware node-level diff
   scaffold <outfile> --name NAME [--author A] [--desc D]
