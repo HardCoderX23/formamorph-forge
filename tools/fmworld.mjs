@@ -1317,6 +1317,47 @@ function mediaScan(w) {
   return { infos };
 }
 
+// ---------- items / link validation (static subset) ----------
+// Static analysis of item + content-link integrity. Findings carry the
+// upstream Formamorph bench rule id. item-becomes-missing-item is an upstream
+// ERROR -> validate error; link-connection-broken is an upstream WARNING ->
+// lint warning (both hard-fix per the directive).
+// allPlaceholders approximation: the engine's allPlaceholders also collects
+// entity/item/dictionary-scoped placeholders; the world-level placeholders
+// collection is the primary known set here.
+
+function itemsScan(w) {
+  const errs = [], warns = [];
+  // item-becomes-missing-item (upstream E): an item with Uses whose When Empty
+  // "becomes" an item the world does not have. An item with no Uses never reads
+  // its When Empty (absent uses = unlimited).
+  const itemIds = new Set((w.items || []).map((i) => i && i.id));
+  for (const i of w.items || []) {
+    if (!i) continue;
+    if (i.uses !== undefined && i.whenEmpty && i.whenEmpty.kind === "becomes" && !itemIds.has(i.whenEmpty.itemId)) {
+      errs.push(`item-becomes-missing-item: item "${i.name}" (${i.id}): when empty it becomes item "${i.whenEmpty.itemId}", which the world does not have`);
+    }
+  }
+  // link-connection-broken (upstream W): a linked copy (entity or dictionary)
+  // whose stored connection names something this world has since deleted - each
+  // connection must resolve to a placeholder or a location here.
+  const known = new Set([
+    ...(w.placeholders || []).map((p) => p && p.id),
+    ...(w.locations || []).map((l) => l && l.id),
+  ]);
+  const copies = [
+    ...(w.entities || []).map((e) => ({ link: e && e.link, label: `entity ${e.id}` })),
+    ...(w.dictionaries || []).map((b) => ({ link: b && b.link, label: `dictionary ${b.id}` })),
+  ];
+  for (const { link, label } of copies) {
+    const bad = Object.values((link && link.connections) || {}).filter((id) => !known.has(id));
+    if (bad.length) {
+      warns.push(`link-connection-broken: ${label}: link connection(s) ${bad.join(", ")} resolve to neither a placeholder nor a location in this world`);
+    }
+  }
+  return { errs, warns };
+}
+
 // ---------- validation ----------
 
 function validate(w, { verbose = false } = {}) {
@@ -1507,6 +1548,9 @@ function validate(w, { verbose = false } = {}) {
   // trait gate analysis (upstream bench parity): never-unlockable traits and
   // group min/defaults shortfalls gate here.
   errs.push(...traitGateScan(w).errs);
+  // items / link validation (upstream bench parity): a used-up item that becomes
+  // a missing item gates here.
+  errs.push(...itemsScan(w).errs);
   return { errs, warns };
 }
 
@@ -2883,6 +2927,8 @@ switch (cmd) {
     }
     // Image / media integrity (U5: upstream bench parity)
     infos.push(...mediaScan(w).infos);
+    // Items / link validation (U6: upstream bench parity)
+    warns.push(...itemsScan(w).warns);
     // locations
     for (const l of w.locations || []) {
       if (!l.imageTags) warns.push(`location ${l.id} has no imageTags`);

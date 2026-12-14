@@ -2426,3 +2426,46 @@ test("lint reports a convertible image a lossless WebP would improve (image-not-
   writeWorld(ok.file, od);
   assert.ok(!/image-not-webp/.test(run("lint", ok.file).out));
 });
+
+// ---------- items / link validation (upstream bench parity: U6, static subset) ----------
+// item-becomes-missing-item is an upstream ERROR -> validate error;
+// link-connection-broken is an upstream WARNING -> lint warning (both hard-fix
+// per the directive). Findings carry the upstream rule id.
+
+test("validate rejects an item that becomes a missing item (item-becomes-missing-item)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.items = [{ id: "it-a", name: "Coin", uses: 3, whenEmpty: { kind: "becomes", itemId: "it-gone" } }];
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /item-becomes-missing-item/);
+  // the target item exists -> valid
+  d.items.push({ id: "it-gone", name: "Gone", uses: 1 });
+  writeWorld(file, d);
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("validate ignores When Empty on an item with no Uses (item-becomes-missing-item)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  // no `uses` -> When Empty is never read, so a missing becomes-target is fine
+  d.items = [{ id: "it-a", name: "Coin", whenEmpty: { kind: "becomes", itemId: "it-gone" } }];
+  writeWorld(file, d);
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("lint warns a link connection that resolves to nothing (link-connection-broken)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  const e = d.entities.find((x) => x.customPersona) || d.entities[0];
+  e.link = { connections: { srcRef: "no-such-id" } };
+  writeWorld(file, d);
+  const r = run("lint", file);
+  assert.match(r.out, /link-connection-broken/);
+  // a connection to a real location resolves -> no warn
+  const locId = d.locations[0].id;
+  e.link = { connections: { srcRef: locId } };
+  writeWorld(file, d);
+  assert.ok(!/link-connection-broken/.test(run("lint", file).out));
+});

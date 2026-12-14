@@ -219,6 +219,21 @@ Layered/mask image rules are out of scope (no layered/mask images are authored).
 The engine's full `buildMediaIndex` usage resolution is approximated by site
 (budget caps assigned by image location).
 
+## Items and content links
+
+`fmworld` validates item + content-link integrity statically; findings carry the
+upstream Formamorph bench rule id. `item-becomes-missing-item` is an upstream
+**error** (`validate`): an item with `uses` whose `whenEmpty` is
+`{kind: "becomes", itemId}` naming an item the world does not have — the used-up
+item would become a missing item. An item with no `uses` never reads its
+`whenEmpty` (absent `uses` = unlimited). `link-connection-broken` is an upstream
+**warning** (`lint`): a linked copy (entity or dictionary `link.connections`)
+naming something that is neither a placeholder nor a location in this world — the
+next update from its source would resolve that reference wrongly.
+
+The engine's `allPlaceholders` also collects entity/item/dictionary-scoped
+placeholders; the world-level `placeholders` collection is the primary known set.
+
 ## Media references
 
 Images and thumbnails may be embedded `data:image/(webp|png|jpeg);base64,` URLs

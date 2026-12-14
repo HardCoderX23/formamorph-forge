@@ -75,7 +75,10 @@ leading-article aliases, match collisions and wildcard-pool name clashes are `li
 warnings; redundant aliases and lowercase aliases with no capitalized twin are `lint`
 infos — see `reference/FORMAT.md`). Embedded image integrity is analyzed too
 (mislabeled mime vs bytes, over-budget images and lossless-WebP-convertible
-images are `lint` infos — see `reference/FORMAT.md`).
+images are `lint` infos — see `reference/FORMAT.md`). Item and content-link
+integrity is analyzed too (a used-up item that becomes a missing item is a
+`validate` error; a link connection resolving to nothing is a `lint` warning —
+see `reference/FORMAT.md`).
 After editing a world someone else also touched, `fmworld diff <old> <new>` gives a
 media-aware node-level change list.
 Source-tree drift: `fmworld srcdiff <file>`; shared-book keyword drift across
