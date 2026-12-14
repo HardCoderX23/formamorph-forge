@@ -1088,6 +1088,123 @@ function traitGateScan(w) {
   return { errs, warns };
 }
 
+// ---------- alias / matching hygiene (static subset) ----------
+// Static analysis of entity-name/alias matching hygiene. Findings carry the
+// upstream Formamorph bench rule id. Upstream warnings are lint warnings
+// (alias-leading-article, entity-match-collision, entity-name-in-wildcard-pool);
+// upstream infos are lint infos (alias-lowercase-no-twin, alias-self-duplicate)
+// - reported, not gated (the accepted-infos ledger is the U8 unit).
+// STATIC APPROXIMATIONS (documented): matchKey singularizes with a conservative
+// rule (approximation of the engine's pluralize.singular - irregular plurals and
+// invariant nouns ending in s are edge cases); entity names/aliases are analyzed
+// as authored (no placeholder-chip resolution). The deeper matching engine
+// (entityMatch scoring) is out of scope - these are the authoring-hygiene rules.
+
+const LEADING_ARTICLE = /^(?:the|an|a)\s+\S/i;
+
+// Conservative English singularization of the last word (approximation of
+// pluralize.singular): handles -ies, -es after ch/sh/s/x/z, and a plain trailing
+// -s; leaves ss/us/is endings and short words alone.
+function singularizeLastWord(text) {
+  return text.replace(/([A-Za-z]+)\s*$/, (word) => {
+    if (word.length <= 3) return word;
+    if (/ies$/.test(word)) return word.slice(0, -3) + "y";
+    if (/(ss|us|is)$/.test(word)) return word;
+    if (/(ches|shes|ses|xes|zes)$/.test(word)) return word.slice(0, -2);
+    if (/s$/.test(word)) return word.slice(0, -1);
+    return word;
+  });
+}
+
+// The matcher's comparison key: lowercase, trimmed, singularized (mirrors the
+// engine's matchKey = pluralize.singular(text.trim().toLowerCase())).
+function matchKey(text) {
+  return singularizeLastWord(String(text ?? "").trim().toLowerCase());
+}
+
+// Whether an entity's own name already matches everywhere `alias` does, so the
+// alias buys nothing. A single-word name matches capitalized only while aliases
+// match case-sensitively, so a lowercase alias of a one-word name is the
+// author's cover for lowercase prose (the name does NOT cover it); a multi-word
+// name matches case-insensitively and covers every casing of itself.
+function nameCoversAlias(name, alias) {
+  const trimmed = String(name ?? "").trim();
+  if (!trimmed || matchKey(alias) !== matchKey(trimmed)) return false;
+  return /\s/.test(trimmed) || /[A-Z]/.test(String(alias ?? "").trim().charAt(0));
+}
+
+function aliasScan(w) {
+  const warns = [], infos = [];
+  const entities = w.entities || [];
+  const writtenForms = (e) => [e.name, ...(e.aliases || [])].map((t) => String(t ?? "").trim()).filter(Boolean);
+  const aliasesOf = (e) => (e.aliases || []).map((t) => String(t ?? "").trim()).filter(Boolean);
+
+  for (const e of entities) {
+    const name = String(e.name ?? "").trim();
+    const aliases = aliasesOf(e);
+    // fmworld-own (not an upstream rule): an alias repeated within the entity.
+    const seenExact = new Set(), seenLower = new Set();
+    for (const a of aliases) {
+      if (seenExact.has(a)) infos.push(`duplicate alias on "${e.name}": "${a}" is listed more than once`);
+      else if (seenLower.has(a.toLowerCase())) infos.push(`duplicate alias on "${e.name}": "${a}" differs from an earlier alias only in case`);
+      seenExact.add(a); seenLower.add(a.toLowerCase());
+    }
+    for (const alias of aliases) {
+      // alias-leading-article (upstream W): alias matching is case-sensitive, so
+      // an articled alias misses sentence-initial forms; the article is the defect.
+      if (LEADING_ARTICLE.test(alias)) {
+        warns.push(`alias-leading-article: entity "${e.name}": alias "${alias}" starts with a leading article - strip it (alias matching is case-sensitive)`);
+        continue; // the article rule is the sharper diagnosis; the other two skip articled aliases
+      }
+      // alias-self-duplicate (upstream I): the entity's own name already matches it.
+      if (nameCoversAlias(name, alias)) {
+        infos.push(`alias-self-duplicate: entity "${e.name}": alias "${alias}" is already matched by the entity's own name - redundant`);
+        continue;
+      }
+      // alias-lowercase-no-twin (upstream I): an all-lowercase multi-word alias with
+      // no capitalized twin misses sentence-initial prose.
+      if (/\s/.test(alias) && /[a-z]/.test(alias) && alias === alias.toLowerCase()
+        && !aliases.some((t) => t !== alias && t.toLowerCase() === alias.toLowerCase())) {
+        infos.push(`alias-lowercase-no-twin: entity "${e.name}": lowercase alias "${alias}" has no capitalized twin - consider adding "${alias.charAt(0).toUpperCase() + alias.slice(1)}"`);
+      }
+    }
+  }
+
+  // entity-match-collision (upstream W): two or more entities claim the same key.
+  const claims = new Map();
+  for (const e of entities) {
+    const seen = new Set();
+    for (const form of writtenForms(e)) {
+      const key = matchKey(form);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (!claims.has(key)) claims.set(key, []);
+      claims.get(key).push(e.name);
+    }
+  }
+  for (const [key, names] of claims) {
+    if (names.length > 1) {
+      warns.push(`entity-match-collision: match key "${key}" is claimed by ${names.length} entities (${names.join(", ")}) - the matcher cannot disambiguate`);
+    }
+  }
+
+  // entity-name-in-wildcard-pool (upstream W): an entity name that is also a value
+  // of a wildcard placeholder (2+ values) may resolve via the wildcard instead.
+  for (const e of entities) {
+    const nameKey = matchKey(e.name);
+    if (!nameKey) continue;
+    for (const ph of w.placeholders || []) {
+      const vals = ph.values || [];
+      if (vals.length < 2) continue;
+      if (vals.some((v) => matchKey(v.text) === nameKey)) {
+        warns.push(`entity-name-in-wildcard-pool: entity "${e.name}" name matches a value of wildcard placeholder "${ph.name}" - the name may resolve via the wildcard instead of the entity`);
+      }
+    }
+  }
+
+  return { warns, infos };
+}
+
 // ---------- validation ----------
 
 function validate(w, { verbose = false } = {}) {
@@ -2646,28 +2763,11 @@ switch (cmd) {
       }
       if (!e.customPersona && (e.aiDescription || "").length > 400 && !e.aiSummary) infos.push(`entity ${e.id} has a long aiDescription and no aiSummary`);
     }
-    const aliasOwners = new Map();
-    for (const e of w.entities || []) {
-      const seen = new Set();
-      const al = e.aliases || [];
-      for (const a of al) {
-        const la = String(a).toLowerCase();
-        if (seen.has(a)) infos.push(`alias self-duplicate on ${e.id}: "${a}"`);
-        else if (seen.has(la)) infos.push(`alias self-duplicate on ${e.id}: "${a}" (differs from an earlier alias only in case)`);
-        seen.add(la);
-        if (/^(the|a|an)\s+/i.test(a)) warns.push(`alias-leading-article on ${e.id}: "${a}"`);
-        if (a.toLowerCase() === String(e.name || "").toLowerCase()) infos.push(`alias "${a}" on ${e.id} repeats the entity's own name, which already matches on its own`);
-        if (/\s/.test(a) && /[a-z]/.test(a) && a === a.toLowerCase() && !al.some((t) => t !== a && t.toLowerCase() === a.toLowerCase())) {
-          infos.push(`alias "${a}" on ${e.id} is all-lowercase with no capitalized twin - case-sensitive matching may miss it at sentence start`);
-        }
-        const owners = aliasOwners.get(a.toLowerCase()) || [];
-        owners.push(e.id);
-        aliasOwners.set(a.toLowerCase(), owners);
-      }
-    }
-    for (const [a, owners] of aliasOwners) {
-      const distinct = [...new Set(owners)];
-      if (distinct.length > 1) warns.push(`entity-match-collision: alias "${a}" on ${distinct.join(", ")}`);
+    // Alias / matching hygiene (U4: upstream bench parity)
+    {
+      const alias = aliasScan(w);
+      warns.push(...alias.warns);
+      infos.push(...alias.infos);
     }
     // locations
     for (const l of w.locations || []) {

@@ -539,8 +539,8 @@ test("lint flags alias shapes and unused placeholders", () => {
   run("add-placeholder", file, "--id", "phx", "--name", "Unused Thing");
   for (const t of ["a", "b", "c"]) run("add-phvalue", file, "--ph", "phx", "--text", t);
   const r = run("lint", file);
-  assert.match(r.out, /alias-leading-article on n2/);
-  assert.match(r.out, /all-lowercase with no capitalized twin/);
+  assert.match(r.out, /alias-leading-article: entity "Gate Guard"/);
+  assert.match(r.out, /alias-lowercase-no-twin: entity "Gate Guard"/);
   assert.match(r.out, /placeholder phx .*defined but never used/);
   run("place", file, "ent:n2", "--at", "loc-start");
   // a plain name mention does NOT count as use; only a chip or a pin does
@@ -2265,4 +2265,84 @@ test("rm removes tools, scripts, items, effects and options", () => {
   assert.equal((d.items || []).length, 0);
   assert.equal((d.effects || []).length, 0);
   assert.equal((d.options || []).length, 0);
+});
+
+// ---------- alias / matching hygiene (upstream bench parity: U4, static subset) ----------
+// Entity-name/alias matching hygiene. Upstream warnings are lint warnings
+// (alias-leading-article, entity-match-collision, entity-name-in-wildcard-pool);
+// upstream infos are lint infos (alias-lowercase-no-twin, alias-self-duplicate)
+// - reported, not gated (the accepted-infos ledger is the U8 unit). Findings
+// carry the upstream rule id.
+// Documented static approximations: matchKey singularizes conservatively
+// (approximation of pluralize.singular); names/aliases analyzed as authored (no
+// placeholder-chip resolution).
+
+const aliasWorld = (mut = () => {}) => {
+  const t = tmpWorld();
+  const d = t.w();
+  d.entities = d.entities || [];
+  mut(d);
+  writeWorld(t.file, d);
+  return t;
+};
+
+test("lint warns entity aliases with a leading article (alias-leading-article)", () => {
+  const { file } = aliasWorld((d) => {
+    d.entities.push({ id: "ent-vis", name: "Visitor", type: "Person", aliases: ["the visitor"] });
+  });
+  const r = run("lint", file);
+  assert.match(r.out, /alias-leading-article/);
+  // no article -> no warn
+  const ok = aliasWorld((d) => {
+    d.entities.push({ id: "ent-vis", name: "Visitor", type: "Person", aliases: ["visitor"] });
+  });
+  assert.ok(!/alias-leading-article/.test(run("lint", ok.file).out));
+});
+
+test("lint reports a lowercase alias with no capitalized twin (alias-lowercase-no-twin)", () => {
+  const { file } = aliasWorld((d) => {
+    d.entities.push({ id: "ent-doc", name: "Doctor", type: "Person", aliases: ["medical officer"] });
+  });
+  const r = run("lint", file);
+  assert.match(r.out, /alias-lowercase-no-twin/);
+  // a capitalized twin suppresses it
+  const ok = aliasWorld((d) => {
+    d.entities.push({ id: "ent-doc", name: "Doctor", type: "Person", aliases: ["medical officer", "Medical officer"] });
+  });
+  assert.ok(!/alias-lowercase-no-twin/.test(run("lint", ok.file).out));
+});
+
+test("lint reports an alias the entity's own name already covers (alias-self-duplicate)", () => {
+  const { file } = aliasWorld((d) => {
+    d.entities.push({ id: "ent-gg", name: "Gate Guard", type: "Person", aliases: ["gate guard"] });
+  });
+  const r = run("lint", file);
+  assert.match(r.out, /alias-self-duplicate/);
+});
+
+test("lint warns when two entities claim the same match key (entity-match-collision)", () => {
+  const { file } = aliasWorld((d) => {
+    d.entities.push({ id: "ent-g1", name: "Guard", type: "Person" });
+    d.entities.push({ id: "ent-g2", name: "Guards", type: "Person" });
+  });
+  const r = run("lint", file);
+  assert.match(r.out, /entity-match-collision/);
+  // distinct names -> no collision
+  const ok = aliasWorld((d) => {
+    d.entities.push({ id: "ent-g1", name: "Guard", type: "Person" });
+    d.entities.push({ id: "ent-g2", name: "Smith", type: "Person" });
+  });
+  assert.ok(!/entity-match-collision/.test(run("lint", ok.file).out));
+});
+
+test("lint warns when an entity name is a wildcard-pool value (entity-name-in-wildcard-pool)", () => {
+  const { file } = aliasWorld((d) => {
+    d.entities.push({ id: "ent-m", name: "Maiden", type: "Person" });
+    d.placeholders = [
+      ...(d.placeholders || []),
+      { id: "ph-w", name: "Names", values: [{ id: "v1", text: "Maiden" }, { id: "v2", text: "Smith" }] },
+    ];
+  });
+  const r = run("lint", file);
+  assert.match(r.out, /entity-name-in-wildcard-pool/);
 });

@@ -182,6 +182,26 @@ traitGroups?, routines?, locations?, onMap?, knownIn?, knownInPlaces?, quoteColo
   sky, blue, plum, magenta, pink, slate` (the 20-swatch app palette); **Auto** means
   the field is omitted and the app assigns one deterministically by entity index.
 
+## Alias and matching hygiene
+
+`fmworld lint` analyzes entity-name/alias matching hygiene statically; findings
+carry the upstream Formamorph bench rule id. Upstream warnings are lint warnings:
+`alias-leading-article` (an alias starting with "the/an/a" — alias matching is
+case-sensitive, so an articled alias misses sentence-initial forms),
+`entity-match-collision` (two or more entities claiming the same match key — the
+matcher cannot disambiguate), `entity-name-in-wildcard-pool` (an entity name that
+is also a value of a wildcard placeholder with 2+ values — the name may resolve
+via the wildcard instead). Upstream infos are lint infos (reported, not gated —
+the accepted-infos ledger is a later unit): `alias-self-duplicate` (an alias the
+entity's own name already matches — redundant), `alias-lowercase-no-twin` (an
+all-lowercase multi-word alias with no capitalized twin — it misses sentence-initial
+prose).
+
+Match keys are lowercase, trimmed, and singularized (an approximation of the
+engine's `pluralize.singular`), so "Guard" and "Guards" collide. Names/aliases are
+analyzed as authored (no placeholder-chip resolution). The deeper entity-matching
+scoring engine is out of scope — these are the authoring-hygiene rules.
+
 ## Media references
 
 Images and thumbnails may be embedded `data:image/(webp|png|jpeg);base64,` URLs
