@@ -202,6 +202,23 @@ engine's `pluralize.singular`), so "Guard" and "Guards" collide. Names/aliases a
 analyzed as authored (no placeholder-chip resolution). The deeper entity-matching
 scoring engine is out of scope — these are the authoring-hygiene rules.
 
+## Image and media integrity
+
+`fmworld lint` analyzes embedded image integrity statically; findings carry the
+upstream Formamorph bench rule id. All three in-scope rules are upstream INFO
+severity, so they are lint **infos** (reported, not gated; an accepted info is
+recorded in `reference/accepted-infos.yaml` and then marked "(accepted)"):
+`image-mislabeled` (the stored mime label disagrees with the bytes' magic
+numbers), `world-oversized-images` (decoded bytes over the usage budget —
+thumbnail 200 KB / entity 250 KB / background 900 KB, mirroring the engine's
+`IMAGE_CAPS`), `image-not-webp` (a local PNG/GIF/BMP a lossless WebP conversion
+would improve). Image sites scanned: `worldOverview.thumbnail`,
+`entities[].images[].data`, `locations[].images[].data`, `items[].images[].data`.
+
+Layered/mask image rules are out of scope (no layered/mask images are authored).
+The engine's full `buildMediaIndex` usage resolution is approximated by site
+(budget caps assigned by image location).
+
 ## Media references
 
 Images and thumbnails may be embedded `data:image/(webp|png|jpeg);base64,` URLs

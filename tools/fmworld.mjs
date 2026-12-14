@@ -1223,6 +1223,100 @@ function acceptedInfoKeys() {
   }
 }
 
+// ---------- image / media integrity (static subset) ----------
+// Static analysis of embedded image integrity. Findings carry the upstream
+// Formamorph bench rule id. All three in-scope rules are upstream INFO severity
+// -> lint infos (reported, not gated; accepted ones record in the
+// reference/accepted-infos ledger). Layered/mask rules are OUT per the scope
+// call (we author no layered/mask images). Image sites: worldOverview.thumbnail,
+// entities[].images[].data, locations[].images[].data, items[].images[].data.
+// Budget caps mirror the engine's IMAGE_CAPS by usage site; the full
+// buildMediaIndex usage resolution is approximated by site (documented).
+
+const IMAGE_MAGIC = [
+  ["image/png", [0x89, 0x50, 0x4e, 0x47]],
+  ["image/jpeg", [0xff, 0xd8, 0xff]],
+  ["image/gif", [0x47, 0x49, 0x46, 0x38]],
+  ["image/bmp", [0x42, 0x4d]],
+];
+// Usage-driven byte budgets (the engine's IMAGE_CAPS, maxBytes).
+const IMAGE_CAPS = { thumbnail: 204800, entity: 256000, background: 921600 };
+
+function dataUrlMime(url) {
+  const m = /^data:([^;,]+)/.exec(url);
+  return m ? m[1] : "";
+}
+
+function dataUrlB64(url) {
+  const comma = url.indexOf(",");
+  return comma === -1 ? "" : url.slice(comma + 1);
+}
+
+// The format a base64 data URL's bytes actually are, from their magic numbers
+// (approximation of the engine's sniffDataUrlMime: first 12 bytes).
+function sniffImageMime(url) {
+  const b64 = dataUrlB64(url);
+  if (!b64) return "";
+  let head;
+  try { head = Buffer.from(b64.slice(0, 16), "base64"); } catch { return ""; }
+  if (head.length < 12) return "";
+  if (head.slice(0, 4).toString("latin1") === "RIFF" && head.slice(8, 12).toString("latin1") === "WEBP") return "image/webp";
+  for (const [mime, sig] of IMAGE_MAGIC) {
+    if (sig.every((b, i) => head[i] === b)) return mime;
+  }
+  return "";
+}
+
+function dataUrlBytes(url) {
+  const b64 = dataUrlB64(url);
+  const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+}
+
+function imageFormatLabel(mime) {
+  return String(mime).replace(/^image\/(x-ms-)?/, "").toUpperCase();
+}
+
+// Lossless WebP genuinely improves these formats.
+function improvedByLosslessWebp(mime) {
+  return mime === "image/png" || mime === "image/gif" || mime === "image/bmp" || mime === "image/x-ms-bmp";
+}
+
+function mediaScan(w) {
+  const infos = [];
+  const slots = []; // { where, cap, url }
+  const push = (where, cap, u) => { if (typeof u === "string" && u.startsWith("data:image")) slots.push({ where, cap, url: u }); };
+  push("worldOverview.thumbnail", IMAGE_CAPS.thumbnail, w.worldOverview && w.worldOverview.thumbnail);
+  for (const e of w.entities || []) {
+    for (const im of e.images || []) push(`entity ${e.id}`, IMAGE_CAPS.entity, im && typeof im === "object" ? im.data : im);
+  }
+  for (const l of w.locations || []) {
+    for (const im of l.images || []) push(`location ${l.id}`, IMAGE_CAPS.background, im && typeof im === "object" ? im.data : im);
+  }
+  for (const it of w.items || []) {
+    for (const im of it.images || []) push(`item ${it.id}`, IMAGE_CAPS.entity, im && typeof im === "object" ? im.data : im);
+  }
+  for (const { where, cap, url } of slots) {
+    const labeled = dataUrlMime(url);
+    const real = sniffImageMime(url);
+    // image-mislabeled (upstream I): the stored label disagrees with the bytes.
+    if (real && real !== labeled) {
+      infos.push(`image-mislabeled: ${where}: labeled ${imageFormatLabel(labeled)} but the bytes are ${imageFormatLabel(real)}`);
+    }
+    // world-oversized-images (upstream I): decoded bytes over the usage budget.
+    const bytes = dataUrlBytes(url);
+    if (bytes > cap) {
+      infos.push(`world-oversized-images: ${where}: ${bytes} bytes over the ${cap}-byte budget`);
+    }
+    // image-not-webp (upstream I): a local image a lossless WebP conversion improves.
+    const realMime = real || labeled;
+    if (!/^https?:/i.test(url) && improvedByLosslessWebp(realMime)) {
+      infos.push(`image-not-webp: ${where}: ${imageFormatLabel(realMime)} image - a lossless WebP conversion would improve it`);
+    }
+  }
+  return { infos };
+}
+
 // ---------- validation ----------
 
 function validate(w, { verbose = false } = {}) {
@@ -2787,6 +2881,8 @@ switch (cmd) {
       warns.push(...alias.warns);
       infos.push(...alias.infos);
     }
+    // Image / media integrity (U5: upstream bench parity)
+    infos.push(...mediaScan(w).infos);
     // locations
     for (const l of w.locations || []) {
       if (!l.imageTags) warns.push(`location ${l.id} has no imageTags`);

@@ -2372,3 +2372,57 @@ test("lint marks accepted infos from the accepted-infos ledger", () => {
     delete process.env.FM_ACCEPTED_INFOS;
   }
 });
+
+// ---------- image / media integrity (upstream bench parity: U5, static subset) ----------
+// Embedded-image integrity. All three in-scope rules are upstream INFO severity
+// -> lint infos (reported, not gated; accepted ones record in the
+// reference/accepted-infos ledger). Layered/mask rules are OUT per the scope
+// call. Findings carry the upstream rule id. Image sites: worldOverview.thumbnail,
+// entities[].images[].data, locations[].images[].data, items[].images[].data.
+
+const b64 = (bytes) => Buffer.from(bytes).toString("base64");
+const WEBP_HEAD = b64([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0, 0, 0, 0]);
+const PNG_HEAD = b64([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+
+test("lint reports an image whose label disagrees with its bytes (image-mislabeled)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  // a webp-headed payload mislabeled as png
+  d.worldOverview.thumbnail = "data:image/png;base64," + WEBP_HEAD;
+  writeWorld(file, d);
+  const r = run("lint", file);
+  assert.match(r.out, /image-mislabeled/);
+  // a correctly labeled webp does not warn
+  const ok = tmpWorld();
+  const od = ok.w();
+  od.worldOverview.thumbnail = "data:image/webp;base64," + WEBP_HEAD;
+  writeWorld(ok.file, od);
+  assert.ok(!/image-mislabeled/.test(run("lint", ok.file).out));
+});
+
+test("lint reports an image over its usage budget (world-oversized-images)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  // ~205KB of base64 over the 200KB thumbnail budget (payload need not be a real image)
+  d.worldOverview.thumbnail = "data:image/webp;base64," + "A".repeat(273200);
+  writeWorld(file, d);
+  const r = run("lint", file);
+  assert.match(r.out, /world-oversized-images/);
+});
+
+test("lint reports a convertible image a lossless WebP would improve (image-not-webp)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  const p = d.entities.find((e) => e.customPersona);
+  p.images = [{ data: "data:image/png;base64," + PNG_HEAD }];
+  writeWorld(file, d);
+  const r = run("lint", file);
+  assert.match(r.out, /image-not-webp/);
+  // a webp image is not convertible -> no info
+  const ok = tmpWorld();
+  const od = ok.w();
+  const op = od.entities.find((e) => e.customPersona);
+  op.images = [{ data: "data:image/webp;base64," + WEBP_HEAD }];
+  writeWorld(ok.file, od);
+  assert.ok(!/image-not-webp/.test(run("lint", ok.file).out));
+});
