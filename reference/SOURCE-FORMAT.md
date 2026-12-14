@@ -62,6 +62,11 @@ src. After a string-ref world's json is recompiled, `split` of that json
 produces inlined-object src — the refs are a src convention, not a requirement
 to re-split.
 
+Group pick bounds (`minPicks`/`maxPicks`) and the `isDefault` checks count
+traits from BOTH placements - the persona's own traits and world-level
+`traits` - so a world may keep its creation picks at the world level (the
+vmains shape) without tripping the bounds gate.
+
 ## Source tree layout
 
 ```

@@ -339,11 +339,18 @@ function validate(w, { verbose = false } = {}) {
         }
       }
     }
+    // Group trait availability spans both authoring placements: the persona's
+    // own traits and world-level traits (both are valid - lint --sources
+    // resolves world-level traits against world traitGroups the same way).
+    // Counting persona-only would false-error worlds that keep the picks at
+    // the world level (the vmaids placement).
+    const groupTraits = (gid) => [...(p.traits || []), ...(w.traits || [])].filter((t) => t && t.groupId === gid);
     for (const g of p.traitGroups || []) {
       if (!g || typeof g !== "object") continue;
-      const n = (p.traits || []).filter((t) => t.groupId === g.id).length;
+      const avail = groupTraits(g.id);
+      const n = new Set(avail.map((t) => t.id)).size;
       if (n < (g.minPicks ?? 0)) errs.push(`trait group ${g.id}: ${n} traits < minPicks ${g.minPicks}`);
-      if (g.minPicks === 1 && !(p.traits || []).some((t) => t.groupId === g.id && t.isDefault)) warns.push(`trait group ${g.id}: no isDefault trait (player must pick)`);
+      if (g.minPicks === 1 && !avail.some((t) => t.isDefault)) warns.push(`trait group ${g.id}: no isDefault trait (player must pick)`);
     }
   }
 
@@ -1625,10 +1632,11 @@ switch (cmd) {
       }
       if (String(s.type || "").toLowerCase() === "percentage" && (s.min !== 0 || s.max !== 100)) warns.push(`stat ${s.id}: type percentage but min/max are ${s.min}/${s.max} (the app expects 0/100)`);
     }
-    // trait groups
+    // trait groups (availability spans persona + world-level traits - the
+    // validate rule counts both placements)
     for (const g of (p?.traitGroups || [])) {
       if (!g || typeof g !== "object") continue;
-      const traits = (p.traits || []).filter((t) => t.groupId === g.id);
+      const traits = [...(p?.traits || []), ...(w.traits || [])].filter((t) => t && t.groupId === g.id);
       if ((g.minPicks ?? 0) >= 1 && !traits.some((t) => t.isDefault)) warns.push(`group ${g.id} requires picks but has no isDefault trait`);
       if (g.maxPicks !== undefined && traits.filter((t) => t.isDefault).length > g.maxPicks) warns.push(`group ${g.id}: ${traits.filter((t) => t.isDefault).length} defaults over maxPicks ${g.maxPicks}`);
     }

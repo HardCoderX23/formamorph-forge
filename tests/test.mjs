@@ -1128,6 +1128,32 @@ test("migrate round-trips a string-ref traitGroups world", () => {
   assert.deepEqual(ent.traitGroups, ["tg-origin"]);
 });
 
+test("minPicks groups count world-level traits (vmaids placement)", () => {
+  const { dir, file, w } = tmpWorld();
+  const j = w();
+  // world-level group defs + world-level traits; persona lists string refs
+  // and carries no traits of its own (the vmaids src shape)
+  j.traitGroups = [{ id: "tg-vessel", name: "Vessel", order: 1, playerDescription: "p", aiDescription: "a", minPicks: 1, maxPicks: 1 }];
+  j.traits = [{ id: "tr-female", name: "Female", groupId: "tg-vessel", order: 1, isDefault: true, playerDescription: "p", aiDescription: "a", modifiers: [] }];
+  j.entities.find((e) => e.customPersona).traitGroups = ["tg-vessel"];
+  writeWorld(file, j);
+  // the string form fails validate (app-compat rule)
+  assert.equal(run("validate", file).code, 1);
+  // compile resolves the refs; the minPicks group is satisfied by the
+  // world-level trait (and its isDefault), so the resolved world is clean
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  const out = join(dir, "compiled.json");
+  const r = run("compile", out, srcdir);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(run("validate", out).code, 0, "resolved world must validate");
+  const lr = run("lint", out);
+  assert.equal(lr.code, 0, lr.err);
+  assert.ok(!/requires picks but has no isDefault trait/.test(lr.out), "world-level isDefault counts");
+  const compiled = JSON.parse(readFileSync(out, "utf8"));
+  assert.equal(typeof compiled.entities.find((e) => e.customPersona).traitGroups[0], "object");
+});
+
 test("sources-status: up to date, then recompile-needed, then drift", async () => {
   const { dir, file } = worldWithMedia();
   const srcdir = join(dir, "src");
