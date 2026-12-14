@@ -1,0 +1,19 @@
+# Accepted-infos ledger (formamorph-worldbuilder, upstream-audit U8).
+#
+# Records infos the owner ruled ACCEPT (fix/accept ruling), so accepted infos
+# are tracked and not re-litigated. `fmworld lint` marks a rule-carrying info
+# whose rule-id appears here "(accepted)".
+#
+# Rulings route via Handler/Envoy (agents never contact the owner directly).
+# Match key = the info's rule-id prefix (the token before the first ":"); a
+# free-form info without a rule-id prefix is not ledger-matchable until it
+# carries one.
+#
+# Per entry:
+#   rule: upstream bench rule id (or fmworld finding key)
+#   ref:  ruling reference (decision-log card / owner ruling)
+#   date: YYYY-MM-DD the ruling landed
+#   note: one-line rationale
+#
+# No infos ruled yet - the inventory + ruling packet is pending owner ruling.
+accepted: []

@@ -2346,3 +2346,29 @@ test("lint warns when an entity name is a wildcard-pool value (entity-name-in-wi
   const r = run("lint", file);
   assert.match(r.out, /entity-name-in-wildcard-pool/);
 });
+
+// ---------- accepted-infos ledger (upstream-audit U8) ----------
+// Infos the owner ruled ACCEPT are recorded in the accepted-infos ledger; lint
+// marks a rule-carrying info whose rule-id is accepted "(accepted)" so it is
+// not re-litigated. Ledger path: FM_ACCEPTED_INFOS override, else the skill
+// repo's reference/accepted-infos.yaml.
+
+test("lint marks accepted infos from the accepted-infos ledger", () => {
+  const { dir, file } = aliasWorld((d) => {
+    d.entities.push({ id: "ent-gg", name: "Gate Guard", type: "Person", aliases: ["gate guard"] });
+  });
+  // the world produces an alias-self-duplicate info; unmarked without a ledger
+  const plain = run("lint", file);
+  assert.match(plain.out, /alias-self-duplicate/);
+  assert.ok(!/alias-self-duplicate.*\(accepted\)/.test(plain.out), "unmarked without a ledger");
+  // a ledger accepting alias-self-duplicate marks it
+  const ledger = join(dir, "ledger.yaml");
+  writeFileSync(ledger, "accepted:\n  - rule: alias-self-duplicate\n    ref: test-ruling\n    date: 2026-12-14\n    note: test fixture\n");
+  process.env.FM_ACCEPTED_INFOS = ledger;
+  try {
+    const marked = run("lint", file);
+    assert.match(marked.out, /alias-self-duplicate.*\(accepted\)/);
+  } finally {
+    delete process.env.FM_ACCEPTED_INFOS;
+  }
+});

@@ -1205,6 +1205,24 @@ function aliasScan(w) {
   return { warns, infos };
 }
 
+// ---------- accepted-infos ledger (U8) ----------
+// The ledger records infos the owner ruled ACCEPT (fix/accept ruling); lint
+// marks a rule-carrying info whose rule-id is accepted "(accepted)" so it is
+// not re-litigated. Match key = the info's rule-id prefix (the token before
+// the first ":"). Ledger path: FM_ACCEPTED_INFOS env override, else the skill
+// repo's reference/accepted-infos.yaml. Rulings route via Handler/Envoy.
+function acceptedInfoKeys() {
+  try {
+    const p = process.env.FM_ACCEPTED_INFOS
+      || join(dirname(fileURLToPath(import.meta.url)), "..", "reference", "accepted-infos.yaml");
+    if (!existsSync(p)) return new Set();
+    const d = YAML.parse(readFileSync(p, "utf8")) || {};
+    return new Set((d.accepted || []).map((a) => a && a.rule).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
 // ---------- validation ----------
 
 function validate(w, { verbose = false } = {}) {
@@ -2916,6 +2934,15 @@ switch (cmd) {
     }
     // script code scanner (upstream bench parity): the upstream-warning rules
     warns.push(...scriptStaticScan(w).warns);
+    // Mark accepted infos (U8 ledger): a rule-carrying info whose rule-id is in
+    // the accepted-infos ledger is marked "(accepted)" - ruled on, not re-litigated.
+    const acceptedKeys = acceptedInfoKeys();
+    if (acceptedKeys.size) {
+      for (let i = 0; i < infos.length; i++) {
+        const m = /^([a-z][a-z0-9-]*):/.exec(infos[i]);
+        if (m && acceptedKeys.has(m[1])) infos[i] += " (accepted)";
+      }
+    }
     console.log(warns.length ? warns.map((x) => "warn: " + x).join("\n") : "lint: no warnings");
     for (const x of infos) console.log("info: " + x);
     if (flags.strict && (warns.length || infos.length)) process.exit(1);
