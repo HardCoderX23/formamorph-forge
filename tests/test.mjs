@@ -2166,3 +2166,103 @@ test("lint warns gates reading a stat their own regen moves (trait-gate-reads-ow
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /trait-gate-reads-own-stat/);
 });
+
+// ---------- CRUD for tools/scripts/items/effects/options (U7) ----------
+// Create/read/update/delete for the five schema-known-but-command-less
+// surfaces. Read (show) and update (edit) already work via the selector map;
+// these add create (add-*) and delete (rm kinds). Post-condition validation
+// is the contract: every add/rm goes through mutate() (validate after write,
+// fail-closed). Tools/scripts are the priority (the proven hand-authoring gap).
+
+test("add-tool creates a valid tool with a script handler", () => {
+  const { file, w } = tmpWorld();
+  const r = run("add-tool", file, "--name", "switch_look", "--desc", "Switch the look.",
+    "--code", 'persona.entityImage = args.look; return "ok";');
+  assert.equal(r.code, 0, r.err);
+  const t = w().tools.find((x) => x.name === "switch_look");
+  assert.ok(t, "tool created");
+  assert.equal(t.handler.kind, "script");
+  assert.equal(t.handler.timing, "call");
+  assert.match(t.handler.code, /entityImage/);
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("add-tool accepts params and a custom handler timing", () => {
+  const { file, w } = tmpWorld();
+  const params = JSON.stringify([{ name: "look", type: "enum", description: "look", required: true, options: ["a", "b"] }]);
+  const r = run("add-tool", file, "--name", "t2", "--desc", "d", "--params-json", params,
+    "--code", "return 1;", "--handler-timing", "output");
+  assert.equal(r.code, 0, r.err);
+  const t = w().tools.find((x) => x.name === "t2");
+  assert.equal(t.params.length, 1);
+  assert.equal(t.handler.timing, "output");
+});
+
+test("add-tool requires a name and code/handler", () => {
+  const { file } = tmpWorld();
+  assert.equal(run("add-tool", file, "--desc", "no name").code, 1);
+  assert.equal(run("add-tool", file, "--name", "nohandler").code, 1);
+});
+
+test("add-script creates a world script", () => {
+  const { file, w } = tmpWorld();
+  // scanner-clean code (the scaffold has no stats; a stat reference would be
+  // correctly rejected by the U1 post-condition scanner)
+  const r = run("add-script", file, "--timing", "before", "--code", "return 1;", "--name", "s1");
+  assert.equal(r.code, 0, r.err);
+  const s = w().scripts.find((x) => x.id === "s1" || x.name === "s1");
+  assert.ok(s);
+  assert.equal(s.timing, "before");
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("add-item creates an item", () => {
+  const { file, w } = tmpWorld();
+  const r = run("add-item", file, "--name", "Sword", "--desc", "A sword.", "--ai-desc", "A sharp sword.");
+  assert.equal(r.code, 0, r.err);
+  const it = w().items.find((x) => x.name === "Sword");
+  assert.ok(it);
+  assert.equal(it.playerDescription, "A sword.");
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("add-effect creates an effect with a duration", () => {
+  const { file, w } = tmpWorld();
+  const r = run("add-effect", file, "--name", "Blessed", "--desc", "Blessed.", "--duration", "time:2");
+  assert.equal(r.code, 0, r.err);
+  const e = w().effects.find((x) => x.name === "Blessed");
+  assert.ok(e);
+  assert.deepEqual(e.duration, { kind: "time", hours: 2 });
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("add-option creates a boolean option", () => {
+  const { file, w } = tmpWorld();
+  const r = run("add-option", file, "--name", "Hard Mode", "--type", "boolean", "--default", "true");
+  assert.equal(r.code, 0, r.err);
+  const o = w().options.find((x) => x.name === "Hard Mode");
+  assert.ok(o);
+  assert.equal(o.type, "boolean");
+  assert.equal(o.default, true);
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("rm removes tools, scripts, items, effects and options", () => {
+  const { file, w } = tmpWorld();
+  run("add-tool", file, "--name", "t", "--desc", "d", "--code", "return 1;");
+  run("add-script", file, "--timing", "before", "--code", "x", "--id", "sc1");
+  run("add-item", file, "--name", "I");
+  run("add-effect", file, "--name", "E", "--desc", "d");
+  run("add-option", file, "--name", "O", "--type", "boolean");
+  assert.equal(run("rm", file, "tool:" + w().tools[0].id).code, 0);
+  assert.equal(run("rm", file, "script:sc1").code, 0);
+  assert.equal(run("rm", file, "item:" + w().items[0].id).code, 0);
+  assert.equal(run("rm", file, "effect:" + w().effects[0].id).code, 0);
+  assert.equal(run("rm", file, "option:" + w().options[0].id).code, 0);
+  const d = w();
+  assert.equal((d.tools || []).length, 0);
+  assert.equal((d.scripts || []).length, 0);
+  assert.equal((d.items || []).length, 0);
+  assert.equal((d.effects || []).length, 0);
+  assert.equal((d.options || []).length, 0);
+});

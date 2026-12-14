@@ -107,6 +107,13 @@ fmworld add-update <file> --id su-x --name "Rule" --prompt "..." --stats Stamina
 fmworld add-connection <file> --a loc-hub --b loc-downtown --hint-a "down the avenue" --hint-b "back up"
 fmworld add-placeholder <file> --id ph-x --name "The Leverage"
 fmworld add-phvalue <file> --ph ph-x --text "a recording she keeps"
+fmworld add-tool <file> --name switch_look --desc "Purpose/Use when/Input/Output" \
+    --code "persona.entityImage = args.look; return \"ok\";" \
+    [--params-json JSON] [--handler-timing call|output|after] [--handler-json JSON]
+fmworld add-script <file> --timing before --code "..." [--name N] [--id ID]
+fmworld add-item <file> --name "Sword" --desc "..." [--ai-desc "..."]
+fmworld add-effect <file> --name "Blessed" --desc "..." [--duration time:2]
+fmworld add-option <file> --name "Hard Mode" --type boolean [--default true] [--option-json JSON]
 fmworld scaffold <newfile> --name "New World" --author ""
 ```
 
@@ -124,7 +131,13 @@ trait modifiers and statUpdates names; locations also purge connections and re-p
 children; openings also purge their weight; groups need `--cascade` to take their
 traits. It refuses to remove the starting location or the customPersona entity.
 Selectors for every node type: `overview stat: loc: ent: dict: entry: trait: group:
-opening: update: conn: placeholder: phval:`.
+opening: update: conn: placeholder: phval:`. The tools/scripts/items/effects/options
+surfaces are CRUD-complete too — `add-tool`/`add-script`/`add-item`/`add-effect`/
+`add-option` create, and `show`/`edit`/`rm` work via `tool:`/`script:`/`item:`/`effect:`/
+`option:` selectors (plus `itemgrp:`/`slot:`/`body:`/`placement:`/`currency:`/
+`effectgrp:`/`statgrp:`/`entgrp:`/`phgrp:` for the remaining collections). Every
+create/delete runs the post-condition validate (fail-closed), so a write that would
+make the json invalid is rejected, not written-then-flagged.
 
 ### Images (ComfyUI)
 

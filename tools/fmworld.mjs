@@ -1599,6 +1599,14 @@ const file = pos[0];
 
 const MUTATING = new Set(["patch", "add-stat", "add-group", "add-trait", "add-entry", "add-dict", "add-loc", "add-ent", "add-opening", "add-update", "embed", "compile", "migrate"]);
 
+// Parse a JSON-valued flag with a clean failure (the CRUD commands' escape
+// hatch for complex nested fields, e.g. --params-json / --handler-json).
+function jsonFlag(name) {
+  const raw = f1(flags, name);
+  if (raw === undefined || raw === null) return undefined;
+  try { return JSON.parse(raw); } catch (e) { die(`--${name} is not valid JSON: ${e.message}`); }
+}
+
 function mutate(fn) {
   const w = loadWorld(file);
   fn(w);
@@ -2350,6 +2358,16 @@ switch (cmd) {
         for (const p of w.placeholders || []) p.values = (p.values || []).filter((v) => v.id !== id);
       } else if (kind === "conn") {
         w.connections = (w.connections || []).filter((c) => c.id !== id);
+      } else if (kind === "tool") {
+        w.tools = (w.tools || []).filter((x) => x.id !== id);
+      } else if (kind === "script") {
+        w.scripts = (w.scripts || []).filter((x) => x.id !== id);
+      } else if (kind === "item") {
+        w.items = (w.items || []).filter((x) => x.id !== id);
+      } else if (kind === "effect") {
+        w.effects = (w.effects || []).filter((x) => x.id !== id);
+      } else if (kind === "option") {
+        w.options = (w.options || []).filter((x) => x.id !== id);
       } else die("cannot rm selector kind: " + kind);
     });
     break;
@@ -2377,6 +2395,106 @@ switch (cmd) {
     mutate((w) => {
       const ph = resolve(w, "placeholder:" + (f1(flags, "ph") || die("--ph required")));
       (ph.values ||= []).push({ id: f1(flags, "id") || uuid(), text: f1(flags, "text") || die("--text required") });
+    });
+    break;
+  }
+  // --- CRUD for the tools/scripts/items/effects/options surfaces (U7) ---
+  // Read (show) and update (edit) already work via the selector map; these add
+  // create. Every write goes through mutate() (post-condition validate,
+  // fail-closed), so a node that would make the json invalid is rejected.
+  case "add-tool": {
+    mutate((w) => {
+      const name = f1(flags, "name") || die("--name required");
+      const id = f1(flags, "id") || slug(name);
+      if ((w.tools || []).some((t) => t.id === id)) die("tool id exists: " + id);
+      let handler;
+      if (jsonFlag("handler-json")) {
+        handler = jsonFlag("handler-json");
+      } else {
+        const code = f1(flags, "code") || die("--code or --handler-json required");
+        handler = { kind: "script", timing: f1(flags, "handler-timing") || "call", code };
+        const reply = f1(flags, "handler-reply");
+        if (reply) handler.reply = reply;
+      }
+      (w.tools ||= []).push({
+        id, name,
+        description: f1(flags, "desc") || "",
+        params: jsonFlag("params-json") || [],
+        handler,
+        emptyResult: f1(flags, "empty-result") || "",
+      });
+    });
+    break;
+  }
+  case "add-script": {
+    mutate((w) => {
+      const timing = f1(flags, "timing") || die("--timing required");
+      const code = f1(flags, "code") || die("--code required");
+      const name = f1(flags, "name");
+      const id = f1(flags, "id") || slug(name || "script") || `script-${(w.scripts || []).length}`;
+      if ((w.scripts || []).some((s) => s.id === id)) die("script id exists: " + id);
+      const sc = { id, timing, code };
+      if (name) sc.name = name;
+      const order = f1(flags, "order");
+      if (order !== undefined && order !== null) sc.order = Number(order);
+      (w.scripts ||= []).push(sc);
+    });
+    break;
+  }
+  case "add-item": {
+    mutate((w) => {
+      const name = f1(flags, "name") || die("--name required");
+      const id = f1(flags, "id") || slug(name);
+      if ((w.items || []).some((x) => x.id === id)) die("item id exists: " + id);
+      const it = { id, name };
+      const desc = f1(flags, "desc"); if (desc !== undefined && desc !== null) it.playerDescription = desc;
+      const aid = f1(flags, "ai-desc"); if (aid !== undefined && aid !== null) it.aiDescription = aid;
+      const asum = f1(flags, "ai-summary"); if (asum !== undefined && asum !== null) it.aiSummary = asum;
+      (w.items ||= []).push(it);
+    });
+    break;
+  }
+  case "add-effect": {
+    mutate((w) => {
+      const name = f1(flags, "name") || die("--name required");
+      const id = f1(flags, "id") || slug(name);
+      if ((w.effects || []).some((x) => x.id === id)) die("effect id exists: " + id);
+      const dur = f1(flags, "duration") || "instant";
+      let duration;
+      if (dur === "permanent") duration = { kind: "permanent" };
+      else if (dur.startsWith("time:")) duration = { kind: "time", hours: Number(dur.slice(5)) };
+      else duration = { kind: "instant" };
+      (w.effects ||= []).push({
+        id, name,
+        description: f1(flags, "desc") || "",
+        duration,
+        modifiers: jsonFlag("modifiers-json") || [],
+      });
+    });
+    break;
+  }
+  case "add-option": {
+    mutate((w) => {
+      const name = f1(flags, "name") || die("--name required");
+      const id = f1(flags, "id") || slug(name);
+      if ((w.options || []).some((x) => x.id === id)) die("option id exists: " + id);
+      let opt;
+      if (jsonFlag("option-json")) {
+        opt = jsonFlag("option-json");
+        if (!opt.id) opt.id = id;
+      } else {
+        const type = f1(flags, "type") || "boolean";
+        if (type !== "boolean") die("only --type boolean is flag-buildable; use --option-json for choice/number options");
+        opt = {
+          id, name,
+          type: "boolean",
+          default: f1(flags, "default") === "true",
+          shownToPlayer: true,
+          midGame: flags["mid-game"] === true,
+        };
+        const desc = f1(flags, "desc"); if (desc !== undefined && desc !== null) opt.playerDescription = desc;
+      }
+      (w.options ||= []).push(opt);
     });
     break;
   }
@@ -3284,6 +3402,15 @@ switch (cmd) {
   add-connection <file> --a locId --b locId [--hint-a TEXT] [--hint-b TEXT] [--id ID]
   add-placeholder <file> --id --name
   add-phvalue <file> --ph PHID --text TEXT [--id ID]
+  add-tool <file> --name N --desc D --code CODE [--id ID] [--params-json JSON]
+                                          [--handler-timing T] [--handler-reply R]
+                                          [--handler-json JSON] [--empty-result T]
+  add-script <file> --timing T --code CODE [--name N] [--id ID] [--order N]
+  add-item <file> --name N [--id ID] [--desc D] [--ai-desc D] [--ai-summary D]
+  add-effect <file> --name N --desc D [--id ID] [--duration instant|permanent|time:H]
+                                          [--modifiers-json JSON]
+  add-option <file> --name N [--id ID] [--type boolean] [--default true|false]
+                                          [--desc D] [--mid-game] [--option-json JSON]
   edit <file> <selector> [--set k=v ...] [--set-json k=json] [--unset k ...]
   rm <file> <selector> [--cascade]        (cleans references; refuses starting loc / persona)
   pick <file> <selector> <index>          move images[index] to the head (displayed image)

@@ -373,6 +373,30 @@ dangling. Consequences:
 - `options[].onPins`/`offPins` count as **pin sources**: a placeholder pinned only by
   an option is not reported "never used".
 
+## Tools, scripts, items, effects, options
+
+The five remaining schema surfaces are CRUD-complete (`fmworld add-tool` / `add-script` /
+`add-item` / `add-effect` / `add-option`, plus `show` / `edit` / `rm` via their
+selectors). Node shapes (the app's accepted forms):
+
+- **Tool** (`tools[]`): `{id, name, description, params[], handler, emptyResult}`.
+  `params[]`: `{name, type, description, required, options?}` (type `enum` carries
+  `options`). `handler`: a script handler `{kind: "script", code, timing?, reply?,
+  stack?}` (absent `timing` = `call`), or `{kind: "lookup", ...}` / `{kind: "template",
+  body}`. The AI calls the tool by `name`; `description` is what it reads to decide when.
+- **Script** (`scripts[]`, world-level): `{id, name?, timing, code, order?}`. Timings:
+  `start` / `before` / `output` / `after` / `switch`. Script code is scanned by
+  `fmworld` (see Script code scanning).
+- **Item** (`items[]`): `{id, name, playerDescription?, aiDescription?, aiSummary?,
+  unidentifiedName?, unidentifiedDescription?, images?, imageTags?}`.
+- **Effect** (`effects[]`): `{id, name, description, duration, modifiers[], stackMode?,
+  maxCopies?, perSource?, hidden?}`. `duration`: `{kind: "instant"}` |
+  `{kind: "permanent"}` | `{kind: "time", hours}`.
+- **Option** (`options[]`): `{id, name, playerDescription?, shownToPlayer, midGame,
+  type, ...}`. `type: "boolean"` → `{default, onPins?, offPins?}`; `type: "choice"` →
+  `{values: WorldOptionValue[], default: valueId}`. `add-option` flag-builds boolean;
+  choice/number use `--option-json`.
+
 ## media
 
 Images: base64 data-URL strings (`data:image/webp;base64,...` preferred; png/jpeg also
