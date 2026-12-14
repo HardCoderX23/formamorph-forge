@@ -67,6 +67,9 @@ inbound references and `fmworld lint <file>` for quality warnings (thin descript
 missing imageTags, isolated locations, thin lorebooks). Worlds with scripts: `lint`
 also scans script code (unknown stat/body/media refs, two-writers, delta reads,
 trait overrides) and `fmworld script-check <file>` smoke-runs every script in a VM.
+Pins and chips are analyzed too (broken pins, self-pins, pin/reference cycles and
+dangling value drills are `validate` errors; unknown pin values and entity pin ties
+are `lint` warnings — see `reference/FORMAT.md`).
 After editing a world someone else also touched, `fmworld diff <old> <new>` gives a
 media-aware node-level change list.
 Source-tree drift: `fmworld srcdiff <file>`; shared-book keyword drift across

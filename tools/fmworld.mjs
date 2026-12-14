@@ -682,6 +682,221 @@ function runScriptInVm(sc, w) {
   }
 }
 
+// ---------- placeholder pin integrity ----------
+// Static pin analysis across every pin surface: options[].onPins/offPins,
+// traits[].placeholderPins (world + entity traits), placeholders[].values[].pins,
+// plus defensive walks of location and stat-descriptor pins. Findings carry the
+// upstream Formamorph bench rule id. Upstream errors are validate errors
+// (placeholder-pin-broken, chip-unknown-placeholder, placeholder-pin-self,
+// placeholder-pin-cycle, placeholder-reference-cycle,
+// placeholder-dangling-reference); upstream warnings are lint warnings
+// (placeholder-pin-unknown-value, placeholder-pin-entity-tie).
+// Chip format: {{ph:<id>:<scope>:<valueId>}} - the valueId segment drills into
+// the placeholder's values (the app resolves the referenced value's text; the
+// inline pin value is only a dead fallback).
+
+const CHIP_FULL_RE = /\{\{ph:([^:}]+)(?::([^:}]*))?(?::([^:}]*))?\}\}/g;
+
+function chipTokensOf(text) {
+  const out = [];
+  if (!text) return out;
+  for (const m of text.matchAll(CHIP_FULL_RE)) {
+    out.push({ id: m[1], scope: m[2] ?? "", valueId: m[3] ?? "" });
+  }
+  return out;
+}
+
+// Placeholders may be world-level, entity-owned, dictionary- or item-owned.
+function allPlaceholdersOf(w) {
+  return [
+    ...(w.placeholders || []),
+    ...(w.entities || []).flatMap((e) => e.placeholders || []),
+    ...(w.dictionaries || []).flatMap((d) => d.placeholders || []),
+    ...(w.items || []).flatMap((it) => it.placeholders || []),
+  ];
+}
+
+// Every text a chip can sit in, split so the unknown-chip check can exclude
+// placeholder values (upstream reports those under placeholder-dangling-
+// reference, not chip-unknown-placeholder).
+function chipTextsOf(w) {
+  const prose = [
+    w.worldOverview?.systemPrompt, w.worldOverview?.description, w.worldOverview?.readme, w.worldOverview?.introReadme,
+    ...(w.worldOverview?.openings || []).map((o) => o.text),
+    ...(w.locations || []).flatMap((l) => [l.playerDescription, l.aiDescription, l.aiSummary]),
+    ...(w.entities || []).flatMap((e) => [e.playerDescription, e.aiDescription, e.aiSummary]),
+    ...(w.connections || []).flatMap((c) => [c.aToB?.hint, c.bToA?.hint]),
+    ...(w.dictionaries || []).flatMap((d) => (d.entries || []).flatMap((en) => [en.value, en.name])),
+    ...(w.statUpdates || []).map((s) => s.prompt),
+  ];
+  const values = (w.placeholders || []).flatMap((ph) => (ph.values || []).map((v) => v.text));
+  return { prose: prose.filter(Boolean), values: values.filter(Boolean) };
+}
+
+// Every pin in the world with its source label + entity attribution (entity
+// traits carry their entity; entity-owned stat bands carry their owner).
+function pinRowsOf(w) {
+  const rows = [];
+  const add = (kind, label, ownerId, phId, valueId, value) => {
+    if (phId) rows.push({ kind, label, ownerId: ownerId ?? null, phId, valueId: valueId ?? null, value: value ?? null });
+  };
+  for (const o of w.options || []) {
+    for (const [state, pins] of [["onPins", o.onPins], ["offPins", o.offPins]]) {
+      for (const pin of pins || []) add("option", `option ${o.id} ${state}`, null, pin.placeholderId, pin.valueId, pin.value);
+    }
+  }
+  for (const t of w.traits || []) {
+    for (const pin of t.placeholderPins || []) add("trait", `trait "${t.name}"`, null, pin.placeholderId, pin.valueId, pin.value);
+  }
+  for (const e of w.entities || []) {
+    for (const t of e.traits || []) {
+      for (const pin of t.placeholderPins || []) add("trait", `trait "${t.name}" of entity "${e.name}"`, e.id, pin.placeholderId, pin.valueId, pin.value);
+    }
+  }
+  for (const ph of allPlaceholdersOf(w)) {
+    for (const v of ph.values || []) {
+      for (const pin of v.pins || []) add("value", `value "${v.id}" of placeholder "${ph.name}"`, ph.id, pin.placeholderId, pin.valueId, pin.value);
+    }
+  }
+  for (const l of w.locations || []) {
+    for (const pin of l.pins || []) add("location", `location "${l.name}"`, null, pin.placeholderId, pin.valueId, pin.value);
+  }
+  for (const s of w.stats || []) {
+    for (const d of s.descriptors || []) {
+      for (const pin of d.pins || []) add("descriptor", `band "${d.id}" of stat "${s.name}"`, d.ownerEntityId ?? null, pin.placeholderId, pin.valueId, pin.value);
+    }
+  }
+  return rows;
+}
+
+// DFS ring detection over an explicit edge function; returns the rings (node
+// id arrays), each tangle reported once.
+function findRings(nodes, edgesOf) {
+  const edges = new Map(nodes.map((n) => [n.id, edgesOf(n)]));
+  const rings = new Map();
+  const settled = new Set();
+  const stack = [];
+  const onStack = new Set();
+  const walk = (id) => {
+    if (onStack.has(id)) {
+      const ring = stack.slice(stack.indexOf(id));
+      rings.set([...ring].sort().join(" "), ring);
+      return;
+    }
+    if (settled.has(id) || !edges.has(id)) return;
+    stack.push(id);
+    onStack.add(id);
+    for (const next of edges.get(id) || []) walk(next);
+    stack.pop();
+    onStack.delete(id);
+    settled.add(id);
+  };
+  for (const n of nodes) walk(n.id);
+  return [...rings.values()];
+}
+
+function pinStaticScan(w) {
+  const errs = [], warns = [];
+  const allPh = allPlaceholdersOf(w);
+  const phIds = new Set(allPh.map((ph) => ph.id));
+  const byId = new Map(allPh.map((ph) => [ph.id, ph]));
+  const entName = new Map((w.entities || []).map((e) => [e.id, e.name]));
+  const rows = pinRowsOf(w);
+  // placeholder-pin-broken (upstream E): the pinned placeholder must exist.
+  // Pinning a value its list doesn't carry is a feature (pin-unknown-value).
+  for (const row of rows) {
+    if (!phIds.has(row.phId)) errs.push(`placeholder-pin-broken: ${row.label}: pins placeholder "${row.phId}", which does not exist`);
+  }
+  // chip-unknown-placeholder (upstream E; promoted from lint warning in U2)
+  const chipTextArr = chipTextsOf(w);
+  const chipMisses = new Set();
+  for (const text of chipTextArr.prose) {
+    for (const m of text.matchAll(CHIP_FULL_RE)) if (!phIds.has(m[1])) chipMisses.add(m[1]);
+  }
+  if (chipMisses.size) {
+    errs.push(`chip-unknown-placeholder: prose references {{ph:...}} chips for ${chipMisses.size} unknown placeholder(s): ${[...chipMisses].slice(0, 5).join(", ")}`);
+  }
+  // placeholder-pin-self (upstream E): a value pinning its own placeholder.
+  for (const row of rows) {
+    if (row.kind === "value" && row.ownerId === row.phId) {
+      errs.push(`placeholder-pin-self: ${row.label}: pins its own placeholder "${row.phId}" (ignored at runtime)`);
+    }
+  }
+  // placeholder-pin-cycle (upstream E): rings in the value-pin graph. Trait/
+  // location/band pins fix values in place (they can end a loop, never start
+  // one), so only value pins form edges; direct self-pins are excluded (the
+  // self rule reports those).
+  const pinners = allPh.filter((ph) => (ph.values || []).some((v) => (v.pins || []).length));
+  const pinnerIds = new Set(pinners.map((ph) => ph.id));
+  for (const ring of findRings(pinners, (ph) => [...new Set(
+    (ph.values || []).flatMap((v) => (v.pins || []).map((pin) => pin.placeholderId))
+      .filter((to) => pinnerIds.has(to) && to !== ph.id),
+  )])) {
+    const names = ring.map((id) => `"${byId.get(id)?.name || id}"`).join(" -> ");
+    errs.push(`placeholder-pin-cycle: value pins form a cycle (${names}); resolution may not settle`);
+  }
+  // placeholder-reference-cycle (upstream E): rings of chips inside value
+  // texts. Our valueId chip segment names a value (not a placeholder), so only
+  // chip ids form edges.
+  for (const ring of findRings(allPh, (ph) => [...new Set(
+    (ph.values || []).flatMap((v) => chipTokensOf(v.text).map((t) => t.id)).filter((id) => phIds.has(id)),
+  )])) {
+    const names = ring.map((id) => `"${byId.get(id)?.name || id}"`).join(" -> ");
+    errs.push(ring.length === 1
+      ? `placeholder-reference-cycle: placeholder "${ring[0]}" is referenced from one of its own values`
+      : `placeholder-reference-cycle: placeholder values reference each other in a cycle (${names})`);
+  }
+  // placeholder-dangling-reference (upstream E): chips in values naming an
+  // unknown placeholder, and chips (anywhere) drilling into a value the target
+  // placeholder doesn't carry.
+  const drills = (tok) => tok.valueId && phIds.has(tok.id)
+    && !((byId.get(tok.id).values || []).some((vv) => vv.id === tok.valueId));
+  for (const ph of allPh) {
+    for (const v of ph.values || []) {
+      for (const tok of chipTokensOf(v.text)) {
+        if (!phIds.has(tok.id)) {
+          errs.push(`placeholder-dangling-reference: value "${v.id}" of placeholder "${ph.name}": chip references unknown placeholder "${tok.id}"`);
+        }
+      }
+    }
+  }
+  for (const text of [...chipTextArr.prose, ...chipTextArr.values]) {
+    for (const tok of chipTokensOf(text)) {
+      if (drills(tok)) {
+        errs.push(`placeholder-dangling-reference: chip {{ph:${tok.id}:${tok.scope}:${tok.valueId}}} drills into value "${tok.valueId}", which placeholder "${tok.id}" does not carry`);
+      }
+    }
+  }
+  // placeholder-pin-unknown-value (upstream W): a pin naming a value the target
+  // doesn't carry. With an inline value the pin "applies as written"; without,
+  // it is "ignored".
+  for (const row of rows) {
+    if (!row.valueId || !phIds.has(row.phId)) continue;
+    const ph = byId.get(row.phId);
+    if ((ph.values || []).some((v) => v.id === row.valueId)) continue;
+    warns.push(`placeholder-pin-unknown-value: ${row.label}: pins value "${row.valueId}", which placeholder "${row.phId}" does not carry - ${row.value ? "the pin applies as written (inline value)" : "the pin is ignored"}`);
+  }
+  // placeholder-pin-entity-tie (upstream W): entity-attributed pins (entity
+  // traits, entity-owned bands) forcing different values on one placeholder -
+  // only one wins at runtime. Static approximation: no neverTogether/winner
+  // resolution (play-order semantics); the tie itself is the finding.
+  const byTarget = new Map();
+  for (const row of rows) {
+    if (!row.ownerId || row.kind === "value" || !phIds.has(row.phId)) continue;
+    if (!byTarget.has(row.phId)) byTarget.set(row.phId, []);
+    byTarget.get(row.phId).push(row);
+  }
+  for (const [phId, group] of byTarget) {
+    const owners = new Set(group.map((r) => r.ownerId));
+    if (owners.size < 2) continue;
+    const texts = new Set(group.map((r) => r.value ?? `(value ${r.valueId})`));
+    if (texts.size < 2) continue;
+    const ownerNames = [...owners].map((id) => entName.get(id) || id).join(", ");
+    warns.push(`placeholder-pin-entity-tie: entities ${ownerNames} pin different values for placeholder "${phId}" (${group.map((r) => r.label).join("; ")}) - only one wins at runtime`);
+  }
+  return { errs, warns };
+}
+
 // ---------- validation ----------
 
 function validate(w, { verbose = false } = {}) {
@@ -877,6 +1092,9 @@ function validate(w, { verbose = false } = {}) {
   // are app-fatal-class referential errors, so they gate here (and every
   // mutating command's post-condition runs through this same validate).
   errs.push(...scriptStaticScan(w).errs);
+  // placeholder pin integrity (upstream bench parity): broken pins, unknown
+  // chips, self-pins, pin/reference cycles and dangling value drills gate here.
+  errs.push(...pinStaticScan(w).errs);
   return { errs, warns };
 }
 
@@ -2214,55 +2432,33 @@ switch (cmd) {
       const bad = [wx.defaultWeather, ...(w.worldOverview?.openings || []).map((o) => o.weather)].filter((x) => x && !WEATHER_KINDS.includes(x));
       if (bad.length) warns.push(`weather: unknown kind(s) ${[...new Set(bad)].join(", ")} (allowed: ${WEATHER_KINDS.join(", ")})`);
     }
-    // placeholder chips in prose must reference existing placeholders (app rule chip-unknown-placeholder);
-    // placeholders may be world-level, entity-owned, dictionary- or item-owned
-    const allPh = [
-      ...(w.placeholders || []),
-      ...(w.entities || []).flatMap((e) => e.placeholders || []),
-      ...(w.dictionaries || []).flatMap((d) => d.placeholders || []),
-      ...(w.items || []).flatMap((it) => it.placeholders || []),
-    ];
-    const phIds = new Set(allPh.map((ph) => ph.id));
-    // F13: validate options[].onPins/offPins (dangling refs + the pin-inversion
-    // class). They are NOT counted as a placeholder-usage channel: the app's
-    // World Doctor detector (bench rule u5/L8) counts only chips + trait
-    // placeholderPins, so a placeholder pinned only by an option ("element gate")
-    // is flagged unused by the app even though the runtime resolves the pin -
-    // fmworld mirrors that (see the placeholder-unused check below). The app
-    // resolves a pin as `(valueId ? values.find(id).text : undefined) ??
+    // Placeholder chips + pins (U2): unknown chips and broken pins are validate
+    // errors now (pinStaticScan). Lint keeps two things from this family: the
+    // F1 pin-inversion class (option pins resolving a dead-fallback inline
+    // value) and the usage-channel bookkeeping for placeholder-unused below.
+    // The app resolves a pin as `(valueId ? values.find(id).text : undefined) ??
     // pin.value` - the referenced valueId's text WINS, the inline value is only
     // a dead fallback - so an inline value that disagrees with the referenced
     // value is the F1 pin-inversion class (e.g. a "Disable X" gate whose onPins
-    // valueId points at the ENABLED variant): checking the box injects the
-    // valueId text, not the inline one.
+    // valueId points at the ENABLED variant). Options are NOT a usage channel
+    // (app parity: the World Doctor detector counts only chips + trait
+    // placeholderPins).
+    const allPh = allPlaceholdersOf(w);
     for (const o of w.options || []) {
       for (const [state, pins] of [["onPins", o.onPins], ["offPins", o.offPins]]) {
         for (const pin of pins || []) {
           const ph = allPh.find((p) => p.id === pin.placeholderId);
-          if (!ph) { warns.push(`option ${o.id} ${state}: placeholderId ${pin.placeholderId} does not exist (dangling pin)`); continue; }
-          if (pin.valueId === undefined || pin.valueId === null) continue;
+          if (!ph || pin.valueId === undefined || pin.valueId === null) continue;
           const val = (ph.values || []).find((v) => v.id === pin.valueId);
-          if (!val) { warns.push(`option ${o.id} ${state}: valueId ${pin.valueId} not found in placeholder ${ph.id} (dangling pin)`); continue; }
+          if (!val) continue; // unknown valueId: placeholder-pin-unknown-value covers it
           if (typeof pin.value === "string" && pin.value !== val.text) {
             warns.push(`option-pin-inversion: option ${o.id} ${state} -> ${ph.id}/${pin.valueId}: the app resolves the valueId's text (the inline value is only a dead fallback), but this pin's inline value disagrees with the referenced value - the option injects the valueId text, not the inline value. For a "Disable X" gate the valueId must point at the DISABLED variant.`);
           }
         }
       }
     }
-    const chipTexts = [
-      w.worldOverview.systemPrompt, w.worldOverview.description, w.worldOverview.readme, w.worldOverview.introReadme,
-      ...(w.worldOverview?.openings || []).map((o) => o.text),
-      ...(w.locations || []).flatMap((l) => [l.playerDescription, l.aiDescription, l.aiSummary]),
-      ...(w.entities || []).flatMap((e) => [e.playerDescription, e.aiDescription, e.aiSummary]),
-      ...(w.connections || []).flatMap((c) => [c.aToB?.hint, c.bToA?.hint]),
-      ...(w.dictionaries || []).flatMap((d) => (d.entries || []).flatMap((en) => [en.value, en.name])),
-      ...(w.statUpdates || []).map((s) => s.prompt),
-      // chips inside placeholder values count too (app rule placeholder-dangling-reference)
-      ...(w.placeholders || []).flatMap((ph) => (ph.values || []).map((v) => v.text)),
-    ].filter(Boolean).join("\n");
-    const chipMisses = new Set();
-    for (const m of chipTexts.matchAll(CHIP_RE)) if (!phIds.has(m[1])) chipMisses.add(m[1]);
-    if (chipMisses.size) warns.push(`chip-unknown-placeholder: prose references {{ph:...}} chips for ${chipMisses.size} unknown placeholder(s): ${[...chipMisses].slice(0, 5).join(", ")}`);
+    const chipTextArr = chipTextsOf(w);
+    const chipTexts = [...chipTextArr.prose, ...chipTextArr.values].join("\n");
     // placeholders defined but never referenced by a chip or a trait pin (app rule
     // placeholder-unused). Channels mirrored from the app detector (u5/L8): chips
     // in prose + trait placeholderPins (world traits + entity traits). options.onPins
@@ -2286,6 +2482,8 @@ switch (cmd) {
         infos.push(`placeholder ${ph.id} (${ph.name}) is defined but never used (${why})`);
       }
     }
+    // Pin integrity warnings (U2: upstream bench parity)
+    warns.push(...pinStaticScan(w).warns);
     const tagSeen = new Map();
     for (const n of [...(w.locations || []), ...(w.entities || [])]) {
       if (!n.imageTags) continue;

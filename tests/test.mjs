@@ -534,7 +534,7 @@ test("lint --sources flags source-tree standard violations", () => {
 });
 
 test("lint flags alias shapes and unused placeholders", () => {
-  const { file } = tmpWorld();
+  const { file, w } = tmpWorld();
   run("add-ent", file, "--id", "n2", "--name", "Gate Guard", "--aliases", "the gate guard,best friend");
   run("add-placeholder", file, "--id", "phx", "--name", "Unused Thing");
   for (const t of ["a", "b", "c"]) run("add-phvalue", file, "--ph", "phx", "--text", t);
@@ -546,7 +546,9 @@ test("lint flags alias shapes and unused placeholders", () => {
   // a plain name mention does NOT count as use; only a chip or a pin does
   run("edit", file, "ent:n2", "--set", "playerDescription=mentions Unused Thing near the gate");
   assert.match(run("lint", file).out, /defined but never used/);
-  run("edit", file, "ent:n2", "--set", "playerDescription=carries {{ph:phx:world:v1}} near the gate");
+  // chip with a REAL value id (add-phvalue assigns uuids) - the drill must resolve
+  const phxVal = w().placeholders.find((p) => p.id === "phx").values[0].id;
+  run("edit", file, "ent:n2", "--set", `playerDescription=carries {{ph:phx:world:${phxVal}}} near the gate`);
   assert.doesNotMatch(run("lint", file).out, /phx .*defined but never used/);
 });
 
@@ -578,8 +580,8 @@ test("place assigns and removes entity placement; lint mirrors app rules", () =>
 
 test("lint covers story-support rules: chips, regexes, thresholds, weather, bounds", () => {
   const { file, w } = tmpWorld();
-  // unknown placeholder chip in prose
-  run("edit", file, "overview", "--set", "systemPrompt=Follow the {{ph:nope-1:world:x}} marker.");
+  // unknown placeholder chip in prose - U2 promoted chip-unknown to a validate
+  // error, so it is planted by direct write (edit's post-condition would refuse it)
   // invalid regex entry + secondaryKeys without a primary key
   run("add-dict", file, "--id", "dk", "--name", "DK");
   run("add-entry", file, "--dict", "dk", "--id", "e1", "--name", "A", "--keys", "[unclosed", "--value", "x");
@@ -593,8 +595,13 @@ test("lint covers story-support rules: chips, regexes, thresholds, weather, boun
   d.stats[0].descriptors.push({ id: "dup", threshold: 50, description: "Same band" });
   d.stats[0].starting = 200;
   writeWorld(file, d);
+  const c = w();
+  c.worldOverview.systemPrompt = "Follow the {{ph:nope-1:world:x}} marker.";
+  writeWorld(file, c);
+  const vr = run("validate", file);
+  assert.equal(vr.code, 1);
+  assert.match(vr.err, /chip-unknown-placeholder.*nope-1/);
   const out = run("lint", file).out;
-  assert.match(out, /chip-unknown-placeholder.*nope-1/);
   assert.match(out, /not a valid regex/);
   assert.match(out, /secondaryKeys but no primary key/);
   assert.match(out, /duplicate descriptor threshold/);
@@ -916,7 +923,7 @@ test("lint does NOT count options.onPins/offPins as unused-check pin sources (ap
   assert.match(out, /ph-unused .*never used/);
 });
 
-test("lint flags dangling option pins (placeholderId / valueId)", () => {
+test("dangling pins: unknown placeholder is a validate error, unknown value a lint warning", () => {
   const { file, w } = tmpWorld();
   const d = w();
   d.placeholders = [ph3("ph1", "P1", ["x", "y", "z"])];
@@ -928,9 +935,16 @@ test("lint flags dangling option pins (placeholderId / valueId)", () => {
       ] },
   ];
   writeWorld(file, d);
-  const out = run("lint", file).out;
-  assert.match(out, /option opt1 onPins: placeholderId ph-nope does not exist/);
-  assert.match(out, /option opt1 onPins: valueId v-nope not found in placeholder ph1/);
+  // unknown placeholder -> validate error (placeholder-pin-broken, U2)
+  const vr = run("validate", file);
+  assert.equal(vr.code, 1);
+  assert.match(vr.err, /placeholder-pin-broken/);
+  assert.match(vr.err, /ph-nope/);
+  // unknown value on a known placeholder -> lint warning (placeholder-pin-unknown-value)
+  d.options[0].onPins = [{ placeholderId: "ph1", valueId: "v-nope", value: "x" }];
+  writeWorld(file, d);
+  assert.equal(run("validate", file).code, 0);
+  assert.match(run("lint", file).out, /placeholder-pin-unknown-value/);
 });
 
 test("lint flags the F1 pin-inversion class and clears the fixed shape", () => {
@@ -1860,4 +1874,159 @@ test("script-check runs script code in a VM and reports failures", () => {
   const plain = tmpWorld("Plain World");
   r = run("script-check", plain.file);
   assert.equal(r.code, 0, r.err);
+});
+
+// ---------- placeholder pin integrity (upstream bench parity: U2) ----------
+// Pin surfaces: options[].onPins/offPins, traits[].placeholderPins (world +
+// entity traits), placeholders[].values[].pins (plus defensive walks of
+// location/descriptor pins). Upstream errors are validate errors:
+// placeholder-pin-broken, chip-unknown-placeholder (promoted from lint warn),
+// placeholder-pin-self, placeholder-pin-cycle, placeholder-reference-cycle,
+// placeholder-dangling-reference. Upstream warnings are lint warnings:
+// placeholder-pin-unknown-value, placeholder-pin-entity-tie.
+// Chip format: {{ph:<id>:<scope>:<valueId>}} - the valueId segment drills into
+// the placeholder's values.
+
+test("validate rejects dangling pins from every source (placeholder-pin-broken)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  // value ids are globally unique in our schema - no ph3 reuse here
+  d.placeholders = [
+    { id: "ph1", name: "P1", values: [{ id: "v1a", text: "x" }, { id: "v1b", text: "y" }] },
+    { id: "ph2", name: "P2", values: [{ id: "v2a", text: "z" }] },
+  ];
+  d.options = [{ id: "opt1", name: "O1", type: "boolean", default: false,
+    onPins: [{ placeholderId: "ph-nope", valueId: "v1a", value: "x" }] }];
+  d.traits = [{ id: "tr1", name: "T1", placeholderPins: [{ placeholderId: "ph-gone", value: "q" }] }];
+  d.placeholders[0].values[0].pins = [{ placeholderId: "ph-vnope", value: "z" }];
+  writeWorld(file, d);
+  let r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /placeholder-pin-broken/);
+  assert.match(r.err, /ph-nope/);
+  assert.match(r.err, /ph-gone/);
+  assert.match(r.err, /ph-vnope/);
+  // known targets pass
+  d.options[0].onPins = [{ placeholderId: "ph1", valueId: "v1a", value: "x" }];
+  d.traits[0].placeholderPins = [{ placeholderId: "ph2", value: "q" }];
+  d.placeholders[0].values[0].pins = [{ placeholderId: "ph2", value: "z" }];
+  writeWorld(file, d);
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("validate rejects unknown chip placeholders (promoted to error)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.placeholders = [ph3("ph1", "P1", ["x"])];
+  d.worldOverview.readme = "see {{ph:ph-nope}} here";
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /chip-unknown-placeholder/);
+  assert.match(r.err, /ph-nope/);
+  d.worldOverview.readme = "see {{ph:ph1}} here";
+  writeWorld(file, d);
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("validate rejects value self-pins (placeholder-pin-self)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.placeholders = [ph3("ph1", "P1", ["x", "y"])];
+  d.placeholders[0].values[0].pins = [{ placeholderId: "ph1", value: "x" }];
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /placeholder-pin-self/);
+});
+
+test("validate rejects value-pin cycles (placeholder-pin-cycle)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.placeholders = [
+    { id: "pha", name: "A", values: [{ id: "va", text: "x" }] },
+    { id: "phb", name: "B", values: [{ id: "vb", text: "y" }] },
+  ];
+  d.placeholders[0].values[0].pins = [{ placeholderId: "phb", value: "by" }];
+  d.placeholders[1].values[0].pins = [{ placeholderId: "pha", value: "ax" }];
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /placeholder-pin-cycle/);
+  // a chain (no ring) passes
+  d.placeholders[1].values[0].pins = [];
+  writeWorld(file, d);
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("validate rejects chip reference cycles in placeholder values (placeholder-reference-cycle)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.placeholders = [
+    { id: "pha", name: "A", values: [{ id: "va", text: "see {{ph:phb}}" }] },
+    { id: "phb", name: "B", values: [{ id: "vb", text: "see {{ph:pha}}" }] },
+  ];
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /placeholder-reference-cycle/);
+  // self-reference: a value chip naming its own placeholder (single-node ring)
+  d.placeholders = [{ id: "pha", name: "A", values: [{ id: "va", text: "see {{ph:pha}}" }] }];
+  writeWorld(file, d);
+  const r2 = run("validate", file);
+  assert.equal(r2.code, 1);
+  assert.match(r2.err, /placeholder-reference-cycle/);
+});
+
+test("validate rejects chips drilling into unknown values (placeholder-dangling-reference)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.placeholders = [ph3("ph1", "P1", ["x", "y"])];
+  d.worldOverview.readme = "see {{ph:ph1:world:v-nope}} here";
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /placeholder-dangling-reference/);
+  assert.match(r.err, /v-nope/);
+  // valid drill passes
+  d.worldOverview.readme = "see {{ph:ph1:world:v0}} here";
+  writeWorld(file, d);
+  assert.equal(run("validate", file).code, 0);
+});
+
+test("lint warns pins naming unknown values (placeholder-pin-unknown-value)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.placeholders = [ph3("ph1", "P1", ["x", "y"])];
+  d.options = [{ id: "opt1", name: "O1", type: "boolean", default: false,
+    onPins: [{ placeholderId: "ph1", valueId: "v-nope", value: "fallback text" }] }];
+  writeWorld(file, d);
+  const r = run("lint", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /placeholder-pin-unknown-value/);
+  assert.match(r.out, /applies as written/);
+  // no inline value -> ignored wording
+  d.options[0].onPins = [{ placeholderId: "ph1", valueId: "v-nope" }];
+  writeWorld(file, d);
+  assert.match(run("lint", file).out, /ignored/);
+});
+
+test("lint warns entity pin ties on one target (placeholder-pin-entity-tie)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.placeholders = [ph3("ph1", "P1", ["x", "y"])];
+  d.entities = [
+    { id: "e1", name: "E1", type: "Person",
+      traits: [{ id: "tr1", name: "T1", placeholderPins: [{ placeholderId: "ph1", value: "ax" }] }] },
+    { id: "e2", name: "E2", type: "Person",
+      traits: [{ id: "tr2", name: "T2", placeholderPins: [{ placeholderId: "ph1", value: "bx" }] }] },
+  ];
+  writeWorld(file, d);
+  const r = run("lint", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /placeholder-pin-entity-tie/);
+  // same value from both entities -> no tie (they agree)
+  d.entities[1].traits[0].placeholderPins = [{ placeholderId: "ph1", value: "ax" }];
+  writeWorld(file, d);
+  assert.ok(!/placeholder-pin-entity-tie/.test(run("lint", file).out));
 });

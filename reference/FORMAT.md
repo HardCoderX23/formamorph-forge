@@ -190,8 +190,35 @@ Prose (descriptions, hints, dictionary values, stat-update prompts, openings,
 systemPrompt) references placeholders with chips of the form
 `{{ph:<placeholderId>:<scope>:<valueId>}}` (`{{char}}`/`{{user}}` are name macros).
 The referenced placeholder may live at world level, on an entity, on a dictionary, or
-on an item — `fmworld lint` accepts all four owners and flags chips whose id resolves
-nowhere (app rule `chip-unknown-placeholder`).
+on an item — all four owners resolve. A chip whose id resolves nowhere is a `validate`
+error (`chip-unknown-placeholder`).
+
+## Placeholder pin integrity
+
+Pins force a placeholder to a fixed value while their source is active. Surfaces:
+`options[].onPins/offPins`, `traits[].placeholderPins` (world + entity traits),
+`placeholders[].values[].pins` (plus location/stat-descriptor pins when present).
+`fmworld` analyzes them statically; findings carry the upstream Formamorph bench rule
+id. Upstream errors are `validate` errors, upstream warnings are `lint` warnings:
+
+- `validate` (errors): `placeholder-pin-broken` (a pin's `placeholderId` resolves
+  nowhere — pinning a value its list doesn't carry is a feature, not this),
+  `chip-unknown-placeholder` (a prose chip's id resolves nowhere),
+  `placeholder-pin-self` (a value pins its own placeholder),
+  `placeholder-pin-cycle` (value pins form a resolution loop),
+  `placeholder-reference-cycle` (placeholder values chip-reference each other in a
+  loop, or a value references its own placeholder),
+  `placeholder-dangling-reference` (a chip in a value names an unknown placeholder,
+  or a chip's `valueId` segment drills into a value the target doesn't carry).
+- `lint` (warnings): `placeholder-pin-unknown-value` (a pin names a value the target
+  doesn't carry — with an inline value it "applies as written", without it's
+  "ignored"), `placeholder-pin-entity-tie` (entity-attributed pins force different
+  values on one placeholder — only one wins at runtime; static approximation, no
+  play-order resolution).
+
+The F1 `option-pin-inversion` class stays a lint warning (fmworld's own finding: the
+referenced value's text wins over the inline fallback, so a "Disable X" gate's
+valueId must point at the DISABLED variant).
 
 ## Stats: units and bounds
 
