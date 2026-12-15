@@ -2262,6 +2262,24 @@ test("validate rejects tool names the app would drop (bad chars or duplicate)", 
   assert.match(r.err, /tool-name-repeated/);
 });
 
+test("validate rejects malformed params, duplicate params, bad callLimit, and bad handler shapes", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  const base = { description: "d", emptyResult: "", offeredTo: ["narration"] };
+  const p = (name, type) => ({ name, type, description: "", required: false, options: [] });
+  d.tools = [
+    { id: "t1", name: "t1", ...base, params: [{ name: "x", type: "string", description: "", required: false }] },
+    { id: "t2", name: "t2", ...base, params: [p("a", "string"), p("a", "number")] },
+    { id: "t3", name: "t3", ...base, params: [], callLimit: 0 },
+    { id: "t4", name: "t4", ...base, params: [], handler: { kind: "lookup", source: "memories", param: "k", returns: "full" } },
+    { id: "t5", name: "t5", ...base, params: [], handler: { kind: "template" } },
+  ];
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  for (const id of ["tool-bad-param", "tool-param-twice", "tool-bad-call-limit", "tool-bad-handler"]) assert.match(r.err, new RegExp(id));
+});
+
 test("validate warns unknown offeredTo stage; a complete tool passes", () => {
   const { file, w } = tmpWorld();
   const d = w();

@@ -1398,6 +1398,10 @@ const TOOL_OFFERED_STAGES = [
 // The app's endpoint-enforced function-name rule (TOOL_NAME_PATTERN): letters,
 // digits, _ and -, 1-64 chars. A name outside it is dropped on import.
 const TOOL_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+// The app's parseParam / parseHandler / parseTool field rules (toolValidation.ts).
+const TOOL_PARAM_TYPES = ["string", "number", "boolean", "enum"];
+const TOOL_LOOKUP_SOURCES = ["entities", "locations", "dictionary"];
+const TOOL_RETURNS = ["full", "summary"];
 function toolScan(w) {
   const errs = [], warns = [];
   const seenNames = new Set();
@@ -1414,6 +1418,23 @@ function toolScan(w) {
     }
     if (typeof t.description !== "string") errs.push(`tool-bad-field: ${label}: description must be a string (the app drops the tool without it)`);
     if (!Array.isArray(t.params)) errs.push(`tool-bad-field: ${label}: params must be an array (the app drops the tool without it)`);
+    else {
+      const seenParams = new Set();
+      for (const p of t.params) {
+        if (!p || typeof p !== "object") { errs.push(`tool-bad-param: ${label}: a param must be an object (the app drops the tool: "param unreadable")`); continue; }
+        const pl = `param "${p.name ?? "?"}"`;
+        if (typeof p.name !== "string" || !p.name) errs.push(`tool-bad-param: ${label}: ${pl}: name must be a non-empty string (the app drops the tool)`);
+        if (typeof p.type !== "string" || !TOOL_PARAM_TYPES.includes(p.type)) errs.push(`tool-bad-param: ${label}: ${pl}: type must be one of ${TOOL_PARAM_TYPES.join("|")} (the app drops the tool)`);
+        if (typeof p.description !== "string") errs.push(`tool-bad-param: ${label}: ${pl}: description must be a string (the app drops the tool)`);
+        if (typeof p.required !== "boolean") errs.push(`tool-bad-param: ${label}: ${pl}: required must be a boolean (the app drops the tool)`);
+        if (!Array.isArray(p.options) || !p.options.every((o) => typeof o === "string")) errs.push(`tool-bad-param: ${label}: ${pl}: options must be an array of strings (the app drops the tool)`);
+        if (typeof p.name === "string") {
+          if (seenParams.has(p.name)) errs.push(`tool-param-twice: ${label}: ${pl}: duplicate param name (the app drops the tool)`);
+          else seenParams.add(p.name);
+        }
+      }
+    }
+    if (t.callLimit !== undefined && !(typeof t.callLimit === "number" && Number.isInteger(t.callLimit) && t.callLimit >= 1)) errs.push(`tool-bad-call-limit: ${label}: callLimit, when present, must be a whole number >= 1 (the app drops the tool)`);
     if (typeof t.emptyResult !== "string") errs.push(`tool-missing-empty-result: ${label}: emptyResult must be a string - the text sent to the AI when the handler yields nothing; the app drops the tool without it ("it has no empty result")`);
     if (!Array.isArray(t.offeredTo)) errs.push(`tool-missing-offered-to: ${label}: offeredTo must be an array of pipeline stages the tool is offered with; the app drops the tool without it ("its prompt list is unreadable")`);
     else for (const s of t.offeredTo) {
@@ -1422,7 +1443,17 @@ function toolScan(w) {
     const h = t.handler;
     if (!h || typeof h !== "object") errs.push(`tool-bad-handler: ${label}: handler must be an object with kind script|lookup|template (the app drops the tool)`);
     else if (!TOOL_HANDLER_KINDS.includes(h.kind)) errs.push(`tool-bad-handler: ${label}: handler kind "${h.kind}" is not script|lookup|template (the app drops the tool)`);
-    else if (h.kind === "script" && typeof h.code !== "string") errs.push(`tool-bad-handler: ${label}: a script handler needs a string code (the app drops the tool)`);
+    else if (h.kind === "script") {
+      if (typeof h.code !== "string") errs.push(`tool-bad-handler: ${label}: a script handler needs a string code (the app drops the tool)`);
+      if (h.reply !== undefined && typeof h.reply !== "string") errs.push(`tool-bad-handler: ${label}: a script handler reply must be a string (the app drops the tool)`);
+      if (h.stack !== undefined && typeof h.stack !== "boolean") errs.push(`tool-bad-handler: ${label}: a script handler stack must be a boolean (the app drops the tool)`);
+    } else if (h.kind === "template") {
+      if (typeof h.body !== "string") errs.push(`tool-bad-handler: ${label}: a template handler needs a string body (the app drops the tool)`);
+    } else if (h.kind === "lookup") {
+      if (!TOOL_LOOKUP_SOURCES.includes(h.source)) errs.push(`tool-bad-handler: ${label}: a lookup handler source must be one of ${TOOL_LOOKUP_SOURCES.join("|")} (memories is catalog-only; the app drops the tool)`);
+      if (typeof h.param !== "string") errs.push(`tool-bad-handler: ${label}: a lookup handler needs a string param (the app drops the tool)`);
+      if (!TOOL_RETURNS.includes(h.returns)) errs.push(`tool-bad-handler: ${label}: a lookup handler returns must be full|summary (the app drops the tool)`);
+    }
     if (h && typeof h === "object" && h.timing !== undefined && !TOOL_TIMINGS.includes(h.timing)) errs.push(`tool-bad-timing: ${label}: handler timing "${h.timing}" is not call|output|after (the app drops the tool)`);
   }
   return { errs, warns };
