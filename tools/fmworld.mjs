@@ -1841,7 +1841,11 @@ function embedImages(w, flags) {
   if (!Object.keys(map).length) die("--map required, e.g. thumbnail=thumbnail.webp,ent:guard=guard.webp");
   const quality = f1(flags, "quality") || "80";
   let n = 0;
-  for (const [key, file] of Object.entries(map)) {
+  for (const [key, raw] of Object.entries(map)) {
+    // value may carry a display name: FILE#Name (scripts resolve media by name)
+    const hash = raw.indexOf("#");
+    const file = hash < 0 ? raw : raw.slice(0, hash);
+    const name = hash < 0 ? undefined : raw.slice(hash + 1);
     let src = join(from, file);
     if (!existsSync(src)) die("no such file: " + src);
     let data;
@@ -1856,12 +1860,37 @@ function embedImages(w, flags) {
       if (!w.worldOverview) die("world has no worldOverview - fix it before embedding");
       w.worldOverview.thumbnail = url;
     }
-    else if (key.startsWith("loc:")) { const l = resolve(w, key); if (flags.append) (l.images ||= []).push({ data: url }); else l.images = [{ data: url }]; }
-    else if (key.startsWith("ent:")) { const e = resolve(w, key); if (flags.append) (e.images ||= []).push({ data: url }); else e.images = [{ data: url }]; }
+    else if (key.startsWith("loc:")) { const l = resolve(w, key); const im = { data: url, ...(name ? { name } : {}) }; if (flags.append) (l.images ||= []).push(im); else l.images = [im]; }
+    else if (key.startsWith("ent:")) { const e = resolve(w, key); const im = { data: url, ...(name ? { name } : {}) }; if (flags.append) (e.images ||= []).push(im); else e.images = [im]; }
     else die("unknown embed key: " + key);
     n++;
   }
   console.log("embedded", n, "images");
+}
+
+// ---------- media-list normalization ----------
+// The app resolves a script's media writes by NAME against worldOverview.mediaList
+// (sandboxMediaOf builds the script registry from that list). A world whose images
+// ride only on entity/location links carries no list, so every named media write
+// fails at runtime ("The world has no image named X"). normalizeMedia derives the
+// list from the world's NAMED media and adds any missing entries; existing entries
+// are left untouched. Ids are stable per name.
+function normalizeMedia(w) {
+  const list = (w.worldOverview ||= {}).mediaList || (w.worldOverview.mediaList = {});
+  const named = [];
+  const add = (m, kind) => { if (m && typeof m === "object" && typeof m.name === "string" && m.name.trim() && typeof m.data === "string") named.push({ name: m.name.trim(), data: m.data, kind }); };
+  for (const e of w.entities || []) for (const im of e.images || []) add(im, "image");
+  for (const l of w.locations || []) for (const im of l.images || []) add(im, "image");
+  for (const im of (w.worldOverview.openings || []).flatMap((o) => o.images || [])) add(im, "image");
+  let added = 0;
+  for (const { name, data, kind } of named) {
+    const existing = Object.values(list).find((e) => e && e.name === name && e.kind === kind);
+    if (existing) continue;
+    let id = 1; while (list[`m${id}`]) id++;
+    list[`m${id}`] = { id: `m${id}`, name, kind, data };
+    added++;
+  }
+  return added;
 }
 
 // ---------- standalone dictionary files ----------
@@ -3261,6 +3290,15 @@ switch (cmd) {
   }
   case "gen": genImages(loadWorld(file), flags); break;
   case "embed": mutate((w) => embedImages(w, flags)); break;
+  case "normalize-media": {
+    const w = loadWorld(file);
+    const added = normalizeMedia(w);
+    const { errs } = validate(w);
+    if (errs.length) { console.error("ERRORS:\n" + errs.join("\n")); process.exit(1); }
+    saveWorld(file, w);
+    console.log(`normalize-media: ${added} entr${added === 1 ? "y" : "ies"} added to worldOverview.mediaList`);
+    break;
+  }
 
   // ---- standalone dictionary files ----
   case "dict-new": {
@@ -3774,7 +3812,8 @@ switch (cmd) {
   gen <file> --targets thumbnail,loc:<id>,ent:<id> [--comfy URL] [--ckpt NAME]
         [--outdir DIR] [--prompt key=text] [--ref key=/path.png] [--denoise N]
         [--seed N] [--steps N] [--cfg N] [--sampler N] [--neg TEXT] [--style TEXT]
-  embed <file> --from DIR --map "key=file.webp,..." [--quality Q] [--append]
+  embed <file> --from DIR --map "key=file.webp[#Name],..." [--quality Q] [--append]
+  normalize-media <file>          derive worldOverview.mediaList from named media (app resolves script media writes by name against it)
 
   # standalone Dictionary files (reusable lorebooks, formamorphKind: dictionary)
   dict-new <file> --name NAME [--author A] [--desc D] [--tags t1,t2]

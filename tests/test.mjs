@@ -247,6 +247,32 @@ test("embed --append adds to the images array instead of replacing", () => {
   assert.equal(run("validate", file).code, 0);
 });
 
+test("embed carries a display name via #Name", () => {
+  const { file, w } = tmpWorld();
+  const r = run("embed", file, "--from", FIXTURES, "--map", "ent:pc-player=tiny.webp#My Look");
+  assert.equal(r.code, 0, r.err);
+  const im = w().entities.find((e) => e.id === "pc-player").images[0];
+  assert.equal(im.name, "My Look");
+  assert.match(im.data, /^data:image\/webp;base64,/);
+});
+
+test("normalize-media derives worldOverview.mediaList from named media", () => {
+  const { file, w } = tmpWorld();
+  run("embed", file, "--from", FIXTURES, "--map", "ent:pc-player=tiny.webp#Base Look");
+  assert.equal(Object.keys(w().worldOverview.mediaList || {}).length, 0);
+  const r = run("normalize-media", file);
+  assert.equal(r.code, 0, r.err);
+  const list = Object.values(w().worldOverview.mediaList);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].name, "Base Look");
+  assert.equal(list[0].kind, "image");
+  assert.match(list[0].data, /^data:image\/webp;base64,/);
+  // idempotent: a second run adds nothing
+  assert.equal(run("normalize-media", file).code, 0);
+  assert.equal(Object.values(w().worldOverview.mediaList).length, 1);
+  assert.equal(run("validate", file).code, 0);
+});
+
 test("embed converts png to webp when cwebp is available", (t) => {
   const probe = spawnSync("cwebp", ["-version"], { encoding: "utf8" });
   if (probe.status !== 0) return t.skip("cwebp not installed");

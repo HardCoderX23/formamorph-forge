@@ -246,6 +246,15 @@ Images and thumbnails may be embedded `data:image/(webp|png|jpeg);base64,` URLs
 (bundled worlds), `{"mediaId": "m-..."}` library references, or http(s) URLs
 (downloaded community worlds). `fmworld validate` accepts all three shapes.
 
+**`worldOverview.mediaList`** is the registry the app resolves a script's media
+writes by NAME against (`persona.image = "Base Look"`). A world whose images ride
+only on entity/location links carries no list, so named media writes fail at
+runtime ("The world has no image named X"). Embed with a display name
+(`embed --map "ent:id=file.webp#Base Look"`) then run `normalize-media <file>` to
+derive the list from the world's named media. `fmworld validate` does not require
+the list (shipped worlds predate it), but any world with a media-writing script
+must carry one.
+
 Bulk per-world re-embed (wiring owner-approved plates into a world that has a
 source tree) is a fixed loop that per-world helper scripts in the work area
 implement: verify each raw carries NO metadata -> copy it to
