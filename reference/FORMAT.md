@@ -442,11 +442,19 @@ The five remaining schema surfaces are CRUD-complete (`fmworld add-tool` / `add-
 `add-item` / `add-effect` / `add-option`, plus `show` / `edit` / `rm` via their
 selectors). Node shapes (the app's accepted forms):
 
-- **Tool** (`tools[]`): `{id, name, description, params[], handler, emptyResult}`.
+- **Tool** (`tools[]`): `{id, name, description, params[], handler, emptyResult, offeredTo}`.
   `params[]`: `{name, type, description, required, options?}` (type `enum` carries
   `options`). `handler`: a script handler `{kind: "script", code, timing?, reply?,
-  stack?}` (absent `timing` = `call`), or `{kind: "lookup", ...}` / `{kind: "template",
-  body}`. The AI calls the tool by `name`; `description` is what it reads to decide when.
+  stack?}` (absent `timing` = `call`; timing `call`/`output`/`after`), or
+  `{kind: "lookup", ...}` / `{kind: "template", body}`. The AI calls the tool by
+  `name`; `description` is what it reads to decide when. `emptyResult` (string,
+  required): sent to the AI when the handler yields nothing. `offeredTo` (array,
+  required): the pipeline stages the tool is offered with (`thinking`, `director`,
+  `character`, `storyboard`, `narration`, `choices`, `statUpdates`,
+  `locationChange`, `narratedMove`, `entityLocation`, `summary`, `milestoneSelect`,
+  `diary`, `discoverEntity`, `timePassed`, `openingTime`, `sceneTags`, `inventory`,
+  `weather`; unknown stages are stripped by the app). The app drops a tool missing
+  `emptyResult` or `offeredTo` on import — `fmworld validate` gates both.
 - **Script** (`scripts[]`, world-level): `{id, name?, timing, code, order?}`. Timings:
   `start` / `before` / `output` / `after` / `switch`. Script code is scanned by
   `fmworld` (see Script code scanning).

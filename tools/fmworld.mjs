@@ -1377,6 +1377,47 @@ function formatGate(w) {
   return { errs, warns };
 }
 
+// ---------- tool import-shape gate ----------
+// The app's world-tool import validator silently drops any tool whose shape
+// fails: a non-string emptyResult ("it has no empty result"), a non-array
+// offeredTo ("its prompt list is unreadable"), an unreadable handler (kind not
+// script|lookup|template, or a script handler without string code), or an
+// unknown handler timing. emptyResult is the text sent to the AI when the
+// handler yields nothing; offeredTo is the list of pipeline stages the tool is
+// offered with - the app strips entries outside the known stage list silently,
+// so those warn. Mirror the gate so fmworld catches a dropped tool before
+// handoff.
+const TOOL_TIMINGS = ["call", "output", "after"];
+const TOOL_HANDLER_KINDS = ["script", "lookup", "template"];
+const TOOL_OFFERED_STAGES = [
+  "thinking", "director", "character", "storyboard", "narration", "choices",
+  "statUpdates", "locationChange", "narratedMove", "entityLocation", "summary",
+  "milestoneSelect", "diary", "discoverEntity", "timePassed", "openingTime",
+  "sceneTags", "inventory", "weather",
+];
+function toolScan(w) {
+  const errs = [], warns = [];
+  for (const t of w.tools || []) {
+    if (!t || typeof t !== "object") { errs.push("tool-bad-field: a tools[] entry is not an object"); continue; }
+    const label = `tool "${t.name || t.id || "?"}"`;
+    if (typeof t.id !== "string" || !t.id) errs.push(`tool-bad-field: ${label}: id must be a non-empty string (the app drops the tool without it)`);
+    if (typeof t.name !== "string" || !t.name) errs.push(`tool-bad-field: ${label}: name must be a non-empty string (the app drops the tool without it)`);
+    if (typeof t.description !== "string") errs.push(`tool-bad-field: ${label}: description must be a string (the app drops the tool without it)`);
+    if (!Array.isArray(t.params)) errs.push(`tool-bad-field: ${label}: params must be an array (the app drops the tool without it)`);
+    if (typeof t.emptyResult !== "string") errs.push(`tool-missing-empty-result: ${label}: emptyResult must be a string - the text sent to the AI when the handler yields nothing; the app drops the tool without it ("it has no empty result")`);
+    if (!Array.isArray(t.offeredTo)) errs.push(`tool-missing-offered-to: ${label}: offeredTo must be an array of pipeline stages the tool is offered with; the app drops the tool without it ("its prompt list is unreadable")`);
+    else for (const s of t.offeredTo) {
+      if (typeof s !== "string" || !TOOL_OFFERED_STAGES.includes(s)) warns.push(`tool-offered-to-unknown-stage: ${label}: "${s}" is not a known pipeline stage - the app strips it silently`);
+    }
+    const h = t.handler;
+    if (!h || typeof h !== "object") errs.push(`tool-bad-handler: ${label}: handler must be an object with kind script|lookup|template (the app drops the tool)`);
+    else if (!TOOL_HANDLER_KINDS.includes(h.kind)) errs.push(`tool-bad-handler: ${label}: handler kind "${h.kind}" is not script|lookup|template (the app drops the tool)`);
+    else if (h.kind === "script" && typeof h.code !== "string") errs.push(`tool-bad-handler: ${label}: a script handler needs a string code (the app drops the tool)`);
+    if (h && typeof h === "object" && h.timing !== undefined && !TOOL_TIMINGS.includes(h.timing)) errs.push(`tool-bad-timing: ${label}: handler timing "${h.timing}" is not call|output|after (the app drops the tool)`);
+  }
+  return { errs, warns };
+}
+
 // ---------- validation ----------
 
 function validate(w, { verbose = false } = {}) {
@@ -1392,6 +1433,7 @@ function validate(w, { verbose = false } = {}) {
   collect(w.placeholders, "placeholder");
   collect((w.placeholders || []).flatMap((p) => p.values || []), "placeholderValue");
   collect(w.worldOverview?.openings || [], "opening");
+  collect(w.tools, "tool");
   const dupes = ids.filter((v, i) => ids.indexOf(v) !== i);
   if (dupes.length) errs.push("duplicate ids: " + [...new Set(dupes)].join(", "));
 
@@ -1572,6 +1614,11 @@ function validate(w, { verbose = false } = {}) {
   errs.push(...itemsScan(w).errs);
   // load format gate (U9): an unknown/malformed world format gates here.
   errs.push(...formatGate(w).errs);
+  // tool import-shape gate: the app silently drops tools its import validator
+  // rejects (missing emptyResult/offeredTo, unreadable handler, bad timing).
+  const ts = toolScan(w);
+  errs.push(...ts.errs);
+  warns.push(...ts.warns);
   // dictionary entry validity (U10: upstream treats these as errors)
   for (const d of w.dictionaries || []) {
     for (const en of d.entries || []) {
@@ -2732,6 +2779,7 @@ switch (cmd) {
         params: jsonFlag("params-json") || [],
         handler,
         emptyResult: f1(flags, "empty-result") || "",
+        offeredTo: (f1(flags, "offered-to") || "narration").split(",").map((s) => s.trim()).filter(Boolean),
       });
     });
     break;
@@ -2968,6 +3016,8 @@ switch (cmd) {
     warns.push(...itemsScan(w).warns);
     // load format gate (U9: upstream bench parity)
     warns.push(...formatGate(w).warns);
+    // tool import-shape gate: unknown offeredTo stages are stripped by the app
+    warns.push(...toolScan(w).warns);
     // locations
     for (const l of w.locations || []) {
       if (!l.imageTags) warns.push(`location ${l.id} has no imageTags`);
@@ -3706,6 +3756,7 @@ switch (cmd) {
   add-tool <file> --name N --desc D --code CODE [--id ID] [--params-json JSON]
                                           [--handler-timing T] [--handler-reply R]
                                           [--handler-json JSON] [--empty-result T]
+                                          [--offered-to LIST]
   add-script <file> --timing T --code CODE [--name N] [--id ID] [--order N]
   add-item <file> --name N [--id ID] [--desc D] [--ai-desc D] [--ai-summary D]
   add-effect <file> --name N --desc D [--id ID] [--duration instant|permanent|time:H]

@@ -2202,6 +2202,57 @@ test("add-tool accepts params and a custom handler timing", () => {
   assert.equal(t.handler.timing, "output");
 });
 
+test("validate rejects tools the app would drop on import", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  // the shape that failed the app import in the field: no emptyResult, no offeredTo
+  d.tools = [{ id: "t-bad", name: "t_bad", description: "d", params: [],
+    handler: { kind: "script", code: "return 1;" } }];
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /tool-missing-empty-result/);
+  assert.match(r.err, /tool-missing-offered-to/);
+});
+
+test("validate warns unknown offeredTo stage; a complete tool passes", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.tools = [{ id: "t-ok", name: "t_ok", description: "d", params: [],
+    handler: { kind: "script", timing: "call", code: "return 1;" },
+    emptyResult: "none", offeredTo: ["narration", "bogus_stage"] }];
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /tool-offered-to-unknown-stage/);
+});
+
+test("validate rejects unreadable tool handlers and bad timing", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.tools = [
+    { id: "t-h", name: "t_h", description: "d", params: [], handler: { kind: "bogus" },
+      emptyResult: "", offeredTo: ["narration"] },
+    { id: "t-t", name: "t_t", description: "d", params: [],
+      handler: { kind: "script", timing: "start", code: "return 1;" },
+      emptyResult: "", offeredTo: ["narration"] },
+  ];
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /tool-bad-handler/);
+  assert.match(r.err, /tool-bad-timing/);
+});
+
+test("add-tool writes offeredTo (default narration, --offered-to override)", () => {
+  const { file, w } = tmpWorld();
+  assert.equal(run("add-tool", file, "--name", "t1", "--desc", "d", "--code", "return 1;").code, 0);
+  assert.deepEqual(w().tools[0].offeredTo, ["narration"]);
+  assert.equal(run("add-tool", file, "--name", "t2", "--desc", "d", "--code", "return 1;",
+    "--offered-to", "narration,choices").code, 0);
+  assert.deepEqual(w().tools[1].offeredTo, ["narration", "choices"]);
+});
+
 test("add-tool requires a name and code/handler", () => {
   const { file } = tmpWorld();
   assert.equal(run("add-tool", file, "--desc", "no name").code, 1);
