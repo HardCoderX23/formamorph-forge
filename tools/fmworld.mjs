@@ -1872,25 +1872,30 @@ function embedImages(w, flags) {
 // The app resolves a script's media writes by NAME against worldOverview.mediaList
 // (sandboxMediaOf builds the script registry from that list). A world whose images
 // ride only on entity/location links carries no list, so every named media write
-// fails at runtime ("The world has no image named X"). normalizeMedia derives the
-// list from the world's NAMED media and adds any missing entries; existing entries
-// are left untouched. Ids are stable per name.
+// fails at runtime ("The world has no image named X"). normalizeMedia maps each
+// NAMED image to a stable media id, adds the registry entry, and rewrites the link
+// to carry that mediaId so the link points at its entry. Existing entries are left
+// untouched; the id is derived from the name, so re-runs map consistently.
+const mediaIdForName = (name) =>
+  `m-${name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "media"}`;
 function normalizeMedia(w) {
   const list = (w.worldOverview ||= {}).mediaList || (w.worldOverview.mediaList = {});
-  const named = [];
-  const add = (m, kind) => { if (m && typeof m === "object" && typeof m.name === "string" && m.name.trim() && typeof m.data === "string") named.push({ name: m.name.trim(), data: m.data, kind }); };
-  for (const e of w.entities || []) for (const im of e.images || []) add(im, "image");
-  for (const l of w.locations || []) for (const im of l.images || []) add(im, "image");
-  for (const im of (w.worldOverview.openings || []).flatMap((o) => o.images || [])) add(im, "image");
-  let added = 0;
-  for (const { name, data, kind } of named) {
-    const existing = Object.values(list).find((e) => e && e.name === name && e.kind === kind);
-    if (existing) continue;
-    let id = 1; while (list[`m${id}`]) id++;
-    list[`m${id}`] = { id: `m${id}`, name, kind, data };
-    added++;
+  const nodes = [];
+  const push = (im, kind) => { if (im && typeof im === "object" && typeof im.name === "string" && im.name.trim()) nodes.push({ im, kind }); };
+  for (const e of w.entities || []) for (const im of e.images || []) push(im, "image");
+  for (const l of w.locations || []) for (const im of l.images || []) push(im, "image");
+  for (const im of (w.worldOverview.openings || []).flatMap((o) => o.images || [])) push(im, "image");
+  let added = 0, relinked = 0;
+  for (const { im, kind } of nodes) {
+    const name = im.name.trim();
+    const id = mediaIdForName(name);
+    if (!list[id]) {
+      list[id] = typeof im.data === "string" ? { id, name, kind, data: im.data } : { id, name, kind };
+      added++;
+    }
+    if (im.mediaId !== id) { im.mediaId = id; relinked++; }
   }
-  return added;
+  return { added, relinked };
 }
 
 // ---------- standalone dictionary files ----------
@@ -3292,11 +3297,11 @@ switch (cmd) {
   case "embed": mutate((w) => embedImages(w, flags)); break;
   case "normalize-media": {
     const w = loadWorld(file);
-    const added = normalizeMedia(w);
+    const { added, relinked } = normalizeMedia(w);
     const { errs } = validate(w);
     if (errs.length) { console.error("ERRORS:\n" + errs.join("\n")); process.exit(1); }
     saveWorld(file, w);
-    console.log(`normalize-media: ${added} entr${added === 1 ? "y" : "ies"} added to worldOverview.mediaList`);
+    console.log(`normalize-media: ${added} media entr${added === 1 ? "y" : "ies"} added, ${relinked} link(s) mapped to mediaId`);
     break;
   }
 

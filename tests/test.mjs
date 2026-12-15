@@ -267,8 +267,13 @@ test("normalize-media derives worldOverview.mediaList from named media", () => {
   assert.equal(list[0].name, "Base Look");
   assert.equal(list[0].kind, "image");
   assert.match(list[0].data, /^data:image\/webp;base64,/);
-  // idempotent: a second run adds nothing
-  assert.equal(run("normalize-media", file).code, 0);
+  // the link is mapped to the registry entry's media id
+  const link = w().entities.find((e) => e.id === "pc-player").images[0];
+  assert.equal(link.mediaId, list[0].id);
+  // idempotent: a second run adds nothing and re-maps nothing
+  const second = run("normalize-media", file);
+  assert.equal(second.code, 0, second.err);
+  assert.match(second.out, /0 media entries added, 0 link\(s\) mapped/);
   assert.equal(Object.values(w().worldOverview.mediaList).length, 1);
   assert.equal(run("validate", file).code, 0);
 });
