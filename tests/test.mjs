@@ -2246,6 +2246,22 @@ test("validate rejects tools the app would drop on import", () => {
   assert.match(r.err, /tool-missing-offered-to/);
 });
 
+test("validate rejects tool names the app would drop (bad chars or duplicate)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  const ok = { description: "d", params: [], handler: { kind: "script", code: "return 1;" }, emptyResult: "", offeredTo: ["narration"] };
+  d.tools = [
+    { id: "t1", name: "Cum Resolution", ...ok },
+    { id: "t2", name: "ok_name", ...ok },
+    { id: "t3", name: "OK_NAME", ...ok },
+  ];
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /tool-bad-name/);
+  assert.match(r.err, /tool-name-repeated/);
+});
+
 test("validate warns unknown offeredTo stage; a complete tool passes", () => {
   const { file, w } = tmpWorld();
   const d = w();

@@ -1395,13 +1395,23 @@ const TOOL_OFFERED_STAGES = [
   "milestoneSelect", "diary", "discoverEntity", "timePassed", "openingTime",
   "sceneTags", "inventory", "weather",
 ];
+// The app's endpoint-enforced function-name rule (TOOL_NAME_PATTERN): letters,
+// digits, _ and -, 1-64 chars. A name outside it is dropped on import.
+const TOOL_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 function toolScan(w) {
   const errs = [], warns = [];
+  const seenNames = new Set();
   for (const t of w.tools || []) {
     if (!t || typeof t !== "object") { errs.push("tool-bad-field: a tools[] entry is not an object"); continue; }
     const label = `tool "${t.name || t.id || "?"}"`;
     if (typeof t.id !== "string" || !t.id) errs.push(`tool-bad-field: ${label}: id must be a non-empty string (the app drops the tool without it)`);
     if (typeof t.name !== "string" || !t.name) errs.push(`tool-bad-field: ${label}: name must be a non-empty string (the app drops the tool without it)`);
+    else if (!TOOL_NAME_RE.test(t.name)) errs.push(`tool-bad-name: ${label}: name must be 1-64 chars of letters, digits, _ and - (the app drops the tool otherwise: "its name uses characters other than letters, digits, _ and -, or is over 64 characters")`);
+    else {
+      const key = t.name.toLowerCase();
+      if (seenNames.has(key)) errs.push(`tool-name-repeated: ${label}: another World Tool already uses this name (case-insensitive); the app drops the duplicate`);
+      else seenNames.add(key);
+    }
     if (typeof t.description !== "string") errs.push(`tool-bad-field: ${label}: description must be a string (the app drops the tool without it)`);
     if (!Array.isArray(t.params)) errs.push(`tool-bad-field: ${label}: params must be an array (the app drops the tool without it)`);
     if (typeof t.emptyResult !== "string") errs.push(`tool-missing-empty-result: ${label}: emptyResult must be a string - the text sent to the AI when the handler yields nothing; the app drops the tool without it ("it has no empty result")`);
