@@ -463,7 +463,10 @@ selectors). Node shapes (the app's accepted forms):
   `locationChange`, `narratedMove`, `entityLocation`, `summary`, `milestoneSelect`,
   `diary`, `discoverEntity`, `timePassed`, `openingTime`, `sceneTags`, `inventory`,
   `weather`; unknown stages are stripped by the app). The app drops a tool missing
-  `emptyResult` or `offeredTo` on import — `fmworld validate` gates both.
+  `emptyResult` or `offeredTo` on import — `fmworld validate` gates both. The tool `name`
+  must match the app's endpoint name rule `^[A-Za-z0-9_-]{1,64}$` (letters, digits, `_`,
+  `-`; no spaces) and be unique case-insensitively; a name outside the rule or a duplicate
+  is dropped on import — `fmworld validate` gates both (`tool-bad-name`, `tool-name-repeated`).
 - **Script** (`scripts[]`, world-level): `{id, name?, timing, code, order?}`. Timings:
   `start` / `before` / `output` / `after` / `switch`. Script code is scanned by
   `fmworld` (see Script code scanning).
