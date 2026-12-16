@@ -81,18 +81,60 @@ function entityPresence(w, e) {
 }
 const placeRoutineId = (locId) => `rt-place-${locId}`;
 // The app's canonical world schema: 24 top-level collections (its editor store and
-// serializer); anything else in the file is a typo the app silently drops.
+// serializer) plus the optional vrmStore (avatar files keyed by id); anything else
+// in the file is a typo the app silently drops.
 const WORLD_COLLECTIONS = [
   "worldOverview", "stats", "statGroups", "locations", "connections", "entities",
   "entityGroups", "traits", "traitGroups", "statUpdates", "dictionaries",
   "placeholders", "placeholderGroups", "scripts", "tools", "items", "itemGroups",
   "slots", "bodies", "placements", "currencies", "effects", "effectGroups", "options",
+  "vrmStore",
 ];
 const WORLD_META_KEYS = ["id", "version", "formamorphKind", "format", "appVersion"];
 // App weather kinds (game.weather.kinds in the bundle i18n).
 const WEATHER_KINDS = ["clear", "rain", "snow", "storm", "blizzard", "hail", "fog", "sandstorm", "ashfall", "fallingLeaves", "brightSun"];
 // Placeholder chips embedded in prose: {{ph:<placeholderId>:<scope>:<valueId>}}.
 const CHIP_RE = /\{\{ph:([^:}]+)(?::[^}]*)?\}\}/g;
+
+// Avatar morph aliases: the app resolves slider names bidirectionally across
+// avatar generations (upstream src/lib/bodyMorphs.ts MORPH_ALIAS_GROUPS).
+const MORPH_ALIAS_GROUPS = [
+  ["waist", "abdomen", "belly"],
+  ["thickness", "weight", "fat"],
+  ["bust", "chest", "breasts"],
+];
+const morphAliasCanon = (() => {
+  const m = new Map();
+  for (const g of MORPH_ALIAS_GROUPS) for (const n of g) m.set(n, g[0]);
+  return m;
+})();
+const morphCanon = (name) => morphAliasCanon.get(String(name).toLowerCase()) || String(name).toLowerCase();
+
+// Body-slider (shape key) names from a VRM/GLB payload. The app's morph catalog
+// reads shape keys on the object named "Body"; three-vrm exports carry the names
+// in mesh extras (targetNames). Returns a Set of names, or null when the payload
+// is not a parseable GLB with a Body node - callers then skip name checks rather
+// than false-positive.
+function vrmBodySliderNames(data) {
+  if (typeof data !== "string" || !data) return null;
+  const b64 = data.startsWith("data:") ? data.slice(data.indexOf(";base64,") + 8) : data;
+  let buf;
+  try { buf = Buffer.from(b64, "base64"); } catch { return null; }
+  if (buf.length < 20 || buf.toString("latin1", 0, 4) !== "glTF") return null;
+  const jsonLen = buf.readUInt32LE(12);
+  if (buf.toString("latin1", 16, 20) !== "JSON" || 20 + jsonLen > buf.length) return null;
+  let j;
+  try { j = JSON.parse(buf.toString("utf8", 20, 20 + jsonLen)); } catch { return null; }
+  const bodyMeshes = (j.nodes || []).filter((n) => n && n.name === "Body" && typeof n.mesh === "number").map((n) => n.mesh);
+  if (!bodyMeshes.length) return null;
+  const names = new Set();
+  for (const mi of bodyMeshes) {
+    for (const tn of j.meshes?.[mi]?.extras?.targetNames || []) {
+      if (typeof tn === "string" && tn) names.add(tn);
+    }
+  }
+  return names;
+}
 // App swatch palette for entity.quoteColor (editor dropdown; "Auto" = field omitted).
 // Source: eBt in app.asar 3.11.0 (20 swatches); re-derive if the app is upgraded.
 const QUOTE_COLORS = ["amber", "green", "violet", "rose", "ocean", "gold", "lime", "indigo", "red", "coral", "brown", "olive", "emerald", "teal", "sky", "blue", "plum", "magenta", "pink", "slate"];
@@ -1512,6 +1554,78 @@ function validate(w, { verbose = false } = {}) {
     }
   }
 
+  // avatar surface: vrmStore shape, entity vrmPick resolution, stat morph
+  // bindings. The app resolves world picks against the world's vrmStore (an
+  // unresolvable pick simply shows no avatar) and the editor reports "Not on
+  // this model" for a binding whose slider the model lacks.
+  const vrmStore = w.vrmStore;
+  if (vrmStore !== undefined) {
+    if (vrmStore === null || typeof vrmStore !== "object" || Array.isArray(vrmStore)) {
+      errs.push("vrmStore must be an object keyed by id");
+    } else {
+      for (const [sid, entry] of Object.entries(vrmStore)) {
+        if (!entry || typeof entry !== "object") { errs.push(`vrmStore ${sid}: entry must be an object`); continue; }
+        if (typeof entry.name !== "string" || !entry.name) errs.push(`vrmStore ${sid}: name must be a non-empty string`);
+        const f = entry.file;
+        if (!f || typeof f !== "object" || typeof f.data !== "string" || typeof f.type !== "string") {
+          errs.push(`vrmStore ${sid}: file must be a MediaAsset {data: string, type: string}`);
+        }
+      }
+    }
+  }
+  for (const e of w.entities || []) {
+    const p = e.vrmPick;
+    if (p === undefined) continue;
+    if (!p || typeof p !== "object" || Array.isArray(p)) { errs.push(`entity ${e.id}: vrmPick must be an object`); continue; }
+    if (p.kind === "default") continue;
+    if (p.kind === "world" || p.kind === "library") {
+      if (typeof p.id !== "string" || !p.id) { errs.push(`entity ${e.id}: vrmPick ${p.kind} requires a non-empty id`); continue; }
+      if (p.kind === "world") {
+        const has = vrmStore && typeof vrmStore === "object" && !Array.isArray(vrmStore) && vrmStore[p.id];
+        if (!has) {
+          const why = vrmStore === undefined ? "the world has no vrmStore" : `vrmStore has no entry "${p.id}"`;
+          warns.push(`entity ${e.id}: vrmPick world:${p.id} is dangling (${why}) - the app shows no avatar for it; use kind "default" or add the store entry`);
+        }
+      }
+      continue;
+    }
+    errs.push(`entity ${e.id}: vrmPick kind "${p.kind}" is not one of default, world, library`);
+  }
+  for (const s of allStats(w)) {
+    const mb = s.morphBindings;
+    if (mb === undefined) continue;
+    if (!Array.isArray(mb)) { errs.push(`stat ${s.id}: morphBindings must be an array`); continue; }
+    for (const [i, b] of mb.entries()) {
+      if (!b || typeof b !== "object" || Array.isArray(b)) { errs.push(`stat ${s.id}: morphBindings[${i}] must be an object`); continue; }
+      if (typeof b.name !== "string" || !b.name) errs.push(`stat ${s.id}: morphBindings[${i}].name must be a non-empty string (the slider name)`);
+      if (b.by !== undefined && (typeof b.by !== "number" || !Number.isFinite(b.by))) errs.push(`stat ${s.id}: morphBindings[${i}].by must be a finite number (Change By; default 1)`);
+    }
+  }
+  // Binding-name check against the world's own store models: only world stats
+  // resolve against world avatars (entity stats may bind the player's device
+  // avatars, which the file cannot see), so persona stats are shape-checked
+  // only. Alias groups resolve bidirectionally (Waist=Abdomen=Belly and kin).
+  const storeSliderCanon = new Map();
+  let storeParsed = false;
+  if (vrmStore && typeof vrmStore === "object" && !Array.isArray(vrmStore)) {
+    for (const [sid, entry] of Object.entries(vrmStore)) {
+      const names = entry && entry.file ? vrmBodySliderNames(entry.file.data) : null;
+      if (!names) continue;
+      storeParsed = true;
+      for (const n of names) storeSliderCanon.set(morphCanon(n), `${sid}:${n}`);
+    }
+  }
+  if (storeParsed) {
+    for (const s of w.stats || []) {
+      for (const b of s.morphBindings || []) {
+        if (!b || typeof b.name !== "string" || !b.name) continue;
+        if (!storeSliderCanon.has(morphCanon(b.name))) {
+          warns.push(`stat ${s.id}: morph binding "${b.name}" matches no Body slider in vrmStore - the editor shows "Not on this model"; check the slider name (alias groups resolve: Waist/Abdomen/Belly, Thickness/Weight/Fat, Bust/Chest/Breasts)`);
+        }
+      }
+    }
+  }
+
   // routine shape: the app's bench reads starts[].schedule unguarded, so a start
   // without a schedule array crashes the editor while opening the world; the
   // presence UI reads routine.name unguarded (charAt) for multi-routine entities
@@ -2580,6 +2694,22 @@ switch (cmd) {
           return { id: id + "-d" + i, threshold: Number(t), description: txt.join(":") };
         }),
       };
+      const morphSpec = f1(flags, "morph");
+      if (morphSpec) {
+        st.morphBindings = morphSpec.split(",").map((part, i) => {
+          const ci = part.indexOf(":");
+          const name = (ci === -1 ? part : part.slice(0, ci)).trim();
+          const by = ci === -1 ? undefined : part.slice(ci + 1).trim();
+          if (!name) die(`--morph entry ${i + 1} has no slider name`);
+          const b = { name };
+          if (by !== undefined && by !== "") {
+            const n = Number(by);
+            if (!Number.isFinite(n)) die(`--morph entry ${i + 1}: by "${by}" is not a number`);
+            b.by = n;
+          }
+          return b;
+        });
+      }
       if (f1(flags, "hidden")) st.hidden = true;
       if (st.value !== st.starting) st.value = st.starting;
       target.stats.push(st);
@@ -2679,6 +2809,21 @@ switch (cmd) {
       if (f1(flags, "aliases")) e.aliases = f1(flags, "aliases").split(",").map((s) => s.trim());
       const qColor = f1(flags, "quote-color");
       if (qColor && qColor !== "auto") e.quoteColor = qColor;
+      const vp = f1(flags, "vrm-pick");
+      if (vp) {
+        if (vp === "default") e.vrmPick = { kind: "default" };
+        else if (vp.startsWith("world:")) {
+          const vid = vp.slice("world:".length);
+          if (!vid) die("--vrm-pick world: requires an id");
+          e.vrmPick = { kind: "world", id: vid };
+        } else if (vp.startsWith("library:")) {
+          const vid = vp.slice("library:".length);
+          if (!vid) die("--vrm-pick library: requires an id");
+          e.vrmPick = { kind: "library", id: vid };
+        } else {
+          die('--vrm-pick must be "default", "world:<id>", or "library:<id>"');
+        }
+      }
       if (f1(flags, "persona")) { e.customPersona = true; e.stats ||= []; e.traitGroups ||= []; e.traits ||= []; }
       const at = f1(flags, "at");
       if (at) { const loc = resolve(w, "loc:" + at); ensureStayRoutine(e, loc.id, loc.name); }
@@ -3821,7 +3966,8 @@ switch (cmd) {
                                                      placeholder:<id> phval:<id>
   patch <file> <selector> <field> --search S --replace R [--dry]
   add-stat <file> --where world|persona --id --name [--min --max --starting
-            --desc --unit raw|percent --hidden --descriptors "T:text;T:text"]
+            --desc --unit raw|percent --hidden --morph "Name[:by],..."
+            --descriptors "T:text;T:text"]
   add-group <file> --id --name [--desc --ai-desc --max-picks --min-picks --order]
   set-group <file> <groupId> [--min-picks N] [--max-picks N] [--desc D] [--ai-desc D]
   add-trait <file> --group G --id --name [--desc --ai-desc --default --order
@@ -3829,7 +3975,7 @@ switch (cmd) {
   add-dict <file> --id --name [--desc]
   add-entry <file> --dict D --id --name --keys k1,k2 --value V [--constant] [--position before|after]
   add-loc <file> --id --name [--parent L] [--start] [--player-desc --ai-desc --ai-summary --tags --x --y]
-  add-ent <file> --id --name [--type Person] [--persona] [--at locId] [--quote-color key|auto] [--player-desc --ai-desc --ai-summary --tags --aliases a,b]
+  add-ent <file> --id --name [--type Person] [--persona] [--at locId] [--quote-color key|auto] [--vrm-pick default|world:<id>|library:<id>] [--player-desc --ai-desc --ai-summary --tags --aliases a,b]
   place <file> <ent:selector> --at <locId> | --remove   (placement via entity routines)
   migrate-placement <file> [--keep-legacy]              (move locations[].entities intent into entity routines)
   add-opening <file> --id --kind narration|action --text T --weight N

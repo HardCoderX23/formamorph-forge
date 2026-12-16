@@ -2743,3 +2743,197 @@ test("dict-validate rejects an invalid-regex entry and an inert entry (U10)", ()
   assert.match(r.err, /dictionary-regex-invalid/);
   assert.match(r.err, /dictionary-entry-inert/);
 });
+
+// ---- avatar surface: vrmStore / vrmPick / morphBindings (unit 2) ----
+
+// Minimal well-formed GLB whose Body node carries the given shape-key names in
+// mesh extras (the three-vrm export convention the app's morph catalog reads).
+function glbWithBodyKeys(names) {
+  const json = {
+    asset: { version: "2.0" },
+    nodes: [{ name: "Body", mesh: 0 }],
+    meshes: [{ name: "Body (merged)", primitives: [{ attributes: { POSITION: 0 } }], extras: { targetNames: names } }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 1] }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }],
+    buffers: [{ byteLength: 36 }],
+  };
+  let jsonStr = JSON.stringify(json);
+  while (jsonStr.length % 4) jsonStr += " ";
+  const jsonBuf = Buffer.from(jsonStr, "utf8");
+  const bin = Buffer.alloc(36);
+  const header = Buffer.alloc(12);
+  header.write("glTF", 0, "ascii");
+  header.writeUInt32LE(12 + 8 + jsonBuf.length + 8 + bin.length, 4);
+  header.writeUInt32LE(2, 8);
+  const jc = Buffer.alloc(8);
+  jc.writeUInt32LE(jsonBuf.length, 0);
+  jc.write("JSON", 4, "ascii");
+  const bc = Buffer.alloc(8);
+  bc.writeUInt32LE(bin.length, 0);
+  bc.write("BIN", 4, "ascii");
+  return Buffer.concat([header, jc, jsonBuf, bc, bin]).toString("base64");
+}
+
+function personaEntityId(w) {
+  return (w.entities || []).find((e) => e.customPersona).id;
+}
+
+test("add-stat --morph writes morphBindings with and without by", () => {
+  const { file, w } = tmpWorld();
+  const r = run("add-stat", file, "--where", "world", "--id", "bulk", "--name", "Bulk",
+    "--min", "0", "--max", "100", "--morph", "Thickness:1.5");
+  assert.equal(r.code, 0, r.err);
+  const st = w().stats.find((s) => s.id === "bulk");
+  assert.deepEqual(st.morphBindings, [{ name: "Thickness", by: 1.5 }]);
+  const r2 = run("add-stat", file, "--where", "world", "--id", "torso", "--name", "Torso",
+    "--morph", "Waist:-0.5,FemX");
+  assert.equal(r2.code, 0, r2.err);
+  const st2 = w().stats.find((s) => s.id === "torso");
+  assert.deepEqual(st2.morphBindings, [{ name: "Waist", by: -0.5 }, { name: "FemX" }]);
+});
+
+test("add-stat --morph rejects a non-numeric by", () => {
+  const { file } = tmpWorld();
+  const r = run("add-stat", file, "--where", "world", "--id", "x", "--name", "X", "--morph", "Bust:wide");
+  assert.equal(r.code, 1);
+  assert.match(r.err, /not a number/);
+});
+
+test("add-ent --vrm-pick accepts the three pick kinds", () => {
+  const { file, w } = tmpWorld();
+  for (const [spec, want] of [
+    ["default", { kind: "default" }],
+    ["world:sis", { kind: "world", id: "sis" }],
+    ["library:abc", { kind: "library", id: "abc" }],
+  ]) {
+    const r = run("add-ent", file, "--id", "e-" + spec.split(":")[0], "--name", "E " + spec, "--vrm-pick", spec);
+    assert.equal(r.code, 0, r.err);
+    const e = w().entities.find((x) => x.id === "e-" + spec.split(":")[0]);
+    assert.deepEqual(e.vrmPick, want);
+  }
+  const bad = run("add-ent", file, "--id", "e-bad", "--name", "Bad", "--vrm-pick", "bogus");
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /vrm-pick must be/);
+  const emptyPick = run("add-ent", file, "--id", "e-empty", "--name", "NoId", "--vrm-pick", "world:");
+  assert.equal(emptyPick.code, 1);
+  assert.match(emptyPick.err, /requires an id/);
+});
+
+test("validate errors on malformed vrmPick shapes", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.entities.find((e) => e.customPersona).vrmPick = { kind: "bogus" };
+  writeWorld(file, d);
+  let r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /vrmPick kind "bogus" is not one of default, world, library/);
+  const d2 = w();
+  d2.entities.find((e) => e.customPersona).vrmPick = { kind: "world" };
+  writeWorld(file, d2);
+  r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /vrmPick world requires a non-empty id/);
+});
+
+test("validate warns on a dangling world pick (no store, and store without entry)", () => {
+  const { file, w } = tmpWorld();
+  const pid = personaEntityId(w());
+  let d = w();
+  d.entities.find((e) => e.id === pid).vrmPick = { kind: "world", id: "no-avatar" };
+  writeWorld(file, d);
+  let r = run("validate", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /vrmPick world:no-avatar is dangling \(the world has no vrmStore\)/);
+  d = w();
+  d.vrmStore = { other: { name: "Other", file: { data: "x", type: "model/gltf-binary" } } };
+  d.entities.find((e) => e.id === pid).vrmPick = { kind: "world", id: "no-avatar" };
+  writeWorld(file, d);
+  r = run("validate", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /vrmStore has no entry "no-avatar"/);
+});
+
+test("validate errors on malformed vrmStore entries", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.vrmStore = { a: { name: "A" }, b: "nope", c: { name: "C", file: { type: "model/gltf-binary" } } };
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /vrmStore a: file must be a MediaAsset/);
+  assert.match(r.err, /vrmStore b: entry must be an object/);
+  assert.match(r.err, /vrmStore c: file must be a MediaAsset/);
+});
+
+test("validate errors on malformed morphBindings", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.stats = d.stats || [];
+  d.stats.push({ id: "bad1", name: "Bad1", type: "number", min: 0, max: 1, regen: 0, descriptors: [], morphBindings: [{ name: 5 }] });
+  d.stats.push({ id: "bad2", name: "Bad2", type: "number", min: 0, max: 1, regen: 0, descriptors: [], morphBindings: [{ name: "X", by: "2" }] });
+  d.stats.push({ id: "bad3", name: "Bad3", type: "number", min: 0, max: 1, regen: 0, descriptors: [], morphBindings: "Bust" });
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /bad1: morphBindings\[0\].name must be a non-empty string/);
+  assert.match(r.err, /bad2: morphBindings\[0\].by must be a finite number/);
+  assert.match(r.err, /bad3: morphBindings must be an array/);
+});
+
+test("binding names check against vrmStore Body sliders (exact, alias, unknown, corrupt)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.vrmStore = {
+    sis: { name: "Sissymorph", file: { data: "data:model/gltf-binary;base64," + glbWithBodyKeys(["Waist", "Bust", "Thickness"]), type: "model/gltf-binary" } },
+    junk: { name: "Junk", file: { data: "not-a-glb", type: "model/gltf-binary" } },
+  };
+  d.stats.push({ id: "s-ok", name: "Ok", type: "number", min: 0, max: 1, regen: 0, descriptors: [], morphBindings: [{ name: "Bust" }] });
+  d.stats.push({ id: "s-alias", name: "Alias", type: "number", min: 0, max: 1, regen: 0, descriptors: [], morphBindings: [{ name: "Chest", by: 2 }] });
+  d.stats.push({ id: "s-unknown", name: "Unknown", type: "number", min: 0, max: 1, regen: 0, descriptors: [], morphBindings: [{ name: "HipWidth" }] });
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!/s-ok/.test(r.out), "exact match must not warn: " + r.out);
+  assert.ok(!/s-alias/.test(r.out), "alias match (Chest~Bust) must not warn: " + r.out);
+  assert.match(r.out, /s-unknown: morph binding "HipWidth" matches no Body slider in vrmStore/);
+});
+
+test("persona stats are shape-checked but not name-checked against the store", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.vrmStore = { sis: { name: "Sis", file: { data: glbWithBodyKeys(["Waist"]), type: "model/gltf-binary" } } };
+  const pid = personaEntityId(d);
+  const p = d.entities.find((e) => e.id === pid);
+  p.stats = p.stats || [];
+  p.stats.push({ id: "p-unknown", name: "PUnknown", type: "number", min: 0, max: 1, regen: 0, descriptors: [], morphBindings: [{ name: "NotOnDeviceModel" }] });
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!/p-unknown/.test(r.out), "entity stats bind device avatars - no store name check: " + r.out);
+});
+
+test("vrmStore is a known top-level field (no unknown-field warning)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.vrmStore = {};
+  writeWorld(file, d);
+  const r = run("validate", file);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!/unknown top-level field/.test(r.out), r.out);
+});
+
+test("edit --set-json round-trips vrmPick and morphBindings", () => {
+  const { file, w } = tmpWorld();
+  const pid = personaEntityId(w());
+  let r = run("edit", file, "ent:" + pid, "--set-json", 'vrmPick={"kind":"default"}');
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(w().entities.find((e) => e.id === pid).vrmPick, { kind: "default" });
+  r = run("add-stat", file, "--where", "persona", "--id", "bulk", "--name", "Bulk", "--morph", "Thickness:1");
+  assert.equal(r.code, 0, r.err);
+  const st = w().entities.find((e) => e.id === pid).stats.find((s) => s.id === "bulk");
+  assert.deepEqual(st.morphBindings, [{ name: "Thickness", by: 1 }]);
+  r = run("edit", file, "stat:bulk", "--set-json", 'morphBindings=[{"name":"Waist","by":-0.5}]');
+  assert.equal(r.code, 0, r.err);
+  const st2 = w().entities.find((e) => e.id === pid).stats.find((s) => s.id === "bulk");
+  assert.deepEqual(st2.morphBindings, [{ name: "Waist", by: -0.5 }]);
+});

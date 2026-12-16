@@ -15,7 +15,9 @@ on save): `version` · `worldOverview` · `stats` · `statGroups` · `locations`
 `connections` · `entities` · `entityGroups` · `traits` · `traitGroups` · `statUpdates` ·
 `dictionaries` · `placeholders` · `placeholderGroups` · `scripts` · `tools` · `items` ·
 `itemGroups` · `slots` · `bodies` · `placements` · `currencies` · `effects` ·
-`effectGroups` · `options` · (`id` optional), plus the app's export meta keys
+`effectGroups` · `options` · (`id` optional), plus the optional `vrmStore` (the
+world's avatar files keyed by id: `{name, file: MediaAsset, hash?}` - see the
+`vrmPick` note under entities), plus the app's export meta keys
 `formamorphKind` (`"world"`) · `format` · `appVersion`, which the app writes
 on export (optional - not among the six required fields; tooling-authored
 worlds may lack them). `fmworld validate` errors on a missing required field and warns on
@@ -60,9 +62,20 @@ Stat shape:
 
 Optional stat fields the bundled/community worlds also use: `groupId` (stat group,
 see below), `order` (display sort), `noIncrease`/`noDecrease` (+`…Max` variants —
-clamp gates), `morphBindings` (`[{name}]` — drives a body/morph channel from the
-stat's normalized value; e.g. a "Breasts" stat swelling a morph), and
-`colorBindings` (same idea for color channels).
+clamp gates), `morphBindings` (`[{name, by?}]` — drives an avatar body slider from
+the stat's normalized value, linearly across its full range; `by` is the Change By
+at max, default 1, negative allowed; several stats may bind one slider and their
+changes add up), and `colorBindings` (same idea for the skin/eye/hair color
+channels).
+
+Slider names in `morphBindings` resolve across avatar generations via alias
+groups: Waist = Abdomen = Belly, Thickness = Weight = Fat, Bust = Chest =
+Breasts. `fmworld` shape-checks bindings always and, when the world carries a
+parseable `vrmStore`, warns on WORLD-stat bindings that match no `Body` slider
+(the editor shows "Not on this model"); entity stats may bind the player's
+device avatars, which the file cannot see, so they are shape-checked only.
+CLI: `add-stat --morph "Name[:by],..."`; `edit <stat> --set-json
+morphBindings=[...]`.
 
 ### Descriptor semantics (the trap)
 
@@ -179,8 +192,14 @@ traitGroups?, routines?, locations?, onMap?, knownIn?, knownInPlaces?, quoteColo
   marker - a flag, not a kind. `persona` is NOT a valid kind: an entity
   carrying `kind: "persona"` is an authoring anomaly to correct to `unique`,
   not a schema value.
-- `customPersona: true` marks the player entity (exactly one). `vrmPick:
-  {kind: "default"}` binds the bundled 3D avatar.
+- `customPersona: true` marks the player entity (exactly one). `vrmPick` binds
+  the entity's 3D avatar: `{kind: "default"}` (the player's default avatar),
+  `{kind: "world", id}` (an entry of the world's `vrmStore` - travels with the
+  world), or `{kind: "library", id}` (the player's personal library avatar -
+  device-local, does not travel). A `world` pick whose id has no store entry is
+  a dangling pick: `fmworld validate` warns (the app simply shows no avatar);
+  `library` ids cannot be validated from the file. CLI: `add-ent --vrm-pick
+  default|world:<id>|library:<id>`; `edit <ent> --set-json vrmPick=...`.
 - `aiDescription` may use the `{{char}}` macro (replaced by the entity's name).
 - `aliases[]` help the AI match the entity when the player refers to it obliquely.
 - `quoteColor` colors this entity's quotes in the narration. Values: `amber, green,
