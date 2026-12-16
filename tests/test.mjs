@@ -2280,6 +2280,48 @@ test("validate rejects malformed params, duplicate params, bad callLimit, and ba
   for (const id of ["tool-bad-param", "tool-param-twice", "tool-bad-call-limit", "tool-bad-handler"]) assert.match(r.err, new RegExp(id));
 });
 
+// Mechanical parity matrix for the tool family: one case per rejection branch of the
+// app's parseTool / parseParam / parseHandler (toolValidation.ts), each pinned to the
+// fmworld check that must fire. If a fmworld gate is removed or regressed, this fails.
+const G = { id: "t", name: "good_name", description: "d", params: [], emptyResult: "", offeredTo: ["narration"], handler: { kind: "script", code: "return 1;" } };
+const P = (name, type) => ({ name, type, description: "", required: false, options: [] });
+const TOOL_PARITY = [
+  ["tool-bad-field", ["not-an-object"]],
+  ["tool-bad-field", [{ ...G, id: "" }]],
+  ["tool-bad-field", [{ ...G, name: 5 }]],
+  ["tool-bad-name", [{ ...G, name: "bad name" }]],
+  ["tool-bad-field", [{ ...G, description: 5 }]],
+  ["tool-bad-field", [{ ...G, params: "x" }]],
+  ["tool-bad-param", [{ ...G, params: [{ name: "x", type: "string", description: "", required: false }] }]],
+  ["tool-bad-param", [{ ...G, params: [P("", "string")] }]],
+  ["tool-bad-param", [{ ...G, params: [P("x", "blob")] }]],
+  ["tool-bad-param", [{ ...G, params: [{ ...P("x", "string"), required: "yes" }] }]],
+  ["tool-param-twice", [{ ...G, params: [P("x", "string"), P("x", "number")] }]],
+  ["tool-bad-call-limit", [{ ...G, callLimit: 0 }]],
+  ["tool-bad-handler", [{ ...G, handler: { kind: "widget" } }]],
+  ["tool-bad-handler", [{ ...G, handler: { kind: "lookup", source: "memories", param: "k", returns: "full" } }]],
+  ["tool-bad-handler", [{ ...G, handler: { kind: "template" } }]],
+  ["tool-bad-handler", [{ ...G, handler: { kind: "script" } }]],
+  ["tool-bad-timing", [{ ...G, handler: { kind: "script", code: "return 1;", timing: "whenever" } }]],
+  ["tool-bad-handler", [{ ...G, handler: { kind: "script", code: "return 1;", reply: 5 } }]],
+  ["tool-bad-handler", [{ ...G, handler: { kind: "script", code: "return 1;", stack: "yes" } }]],
+  ["tool-missing-empty-result", [{ ...G, emptyResult: undefined }]],
+  ["tool-missing-offered-to", [{ ...G, offeredTo: "x" }]],
+  ["tool-name-repeated", [{ ...G }, { ...G, id: "t2" }]],
+];
+
+test("parity: every app tool-rejection branch is gated by a fmworld check", () => {
+  for (const [expect, tools] of TOOL_PARITY) {
+    const { file, w } = tmpWorld();
+    const d = w();
+    d.tools = tools;
+    writeWorld(file, d);
+    const r = run("validate", file);
+    assert.equal(r.code, 1, `expected validate to fail for ${expect}: ${r.err}`);
+    assert.match(r.err, new RegExp(expect), `missing ${expect} for case ${JSON.stringify(tools)}`);
+  }
+});
+
 test("validate warns unknown offeredTo stage; a complete tool passes", () => {
   const { file, w } = tmpWorld();
   const d = w();
