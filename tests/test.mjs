@@ -2937,3 +2937,57 @@ test("edit --set-json round-trips vrmPick and morphBindings", () => {
   const st2 = w().entities.find((e) => e.id === pid).stats.find((s) => s.id === "bulk");
   assert.deepEqual(st2.morphBindings, [{ name: "Waist", by: -0.5 }]);
 });
+
+// --- avatar-check: morph binding names vs a standalone .vrm's Body sliders ---
+function glbFixture(targetNames) {
+  const json = JSON.stringify({ nodes: [{ name: "Body", mesh: 0 }], meshes: [{ name: "BodyMesh", extras: { targetNames } }] });
+  let body = Buffer.from(json, "utf8");
+  const pad = (4 - (body.length % 4)) % 4;
+  body = Buffer.concat([body, Buffer.alloc(pad, 0x20)]);
+  const jsonChunk = Buffer.alloc(8);
+  jsonChunk.writeUInt32LE(body.length, 0);
+  jsonChunk.write("JSON", 4, "ascii");
+  const hdr = Buffer.alloc(12);
+  hdr.write("glTF", 0, "ascii");
+  hdr.writeUInt32LE(2, 4);
+  hdr.writeUInt32LE(12 + 8 + body.length, 8);
+  return Buffer.concat([hdr, jsonChunk, body]);
+}
+
+test("avatar-check flags binding names missing from the avatar sliders", () => {
+  const { dir, file, w } = tmpWorld();
+  const data = w();
+  const p = data.entities.find((e) => e.customPersona);
+  p.stats = [{ id: "demo", name: "Demo", type: "number", morphBindings: [
+    { name: "Waist", by: 1 }, { name: "Chest", by: 1 }, { name: "HipWidth", by: 1 } ] }];
+  writeWorld(file, data);
+  const vrm = join(dir, "avatar.vrm");
+  writeFileSync(vrm, glbFixture(["Waist", "Bust", "Thickness"]));
+  const r = run("avatar-check", file, vrm);
+  assert.equal(r.code, 1, "expected failure on unknown slider name");
+  assert.match(r.err, /HipWidth/);
+  assert.doesNotMatch(r.err, /Chest/, "alias Chest->Bust must resolve");
+  assert.match(r.err + r.out, /Waist, Bust, Thickness/);
+});
+
+test("avatar-check passes when every binding resolves", () => {
+  const { dir, file, w } = tmpWorld();
+  const data = w();
+  const p = data.entities.find((e) => e.customPersona);
+  p.stats = [{ id: "demo", name: "Demo", type: "number", morphBindings: [{ name: "Bust", by: 1 }] }];
+  writeWorld(file, data);
+  const vrm = join(dir, "avatar.vrm");
+  writeFileSync(vrm, glbFixture(["Waist", "Bust", "Thickness"]));
+  const r = run("avatar-check", file, vrm);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /1 morph binding names resolve/);
+});
+
+test("avatar-check skips unparseable avatars instead of failing", () => {
+  const { dir, file } = tmpWorld();
+  const vrm = join(dir, "bad.vrm");
+  writeFileSync(vrm, "not a glb");
+  const r = run("avatar-check", file, vrm);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /skipped/);
+});

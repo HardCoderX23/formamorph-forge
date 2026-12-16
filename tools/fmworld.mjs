@@ -2644,6 +2644,32 @@ function newestMtime(dir) {
 }
 
 switch (cmd) {
+  case "avatar-check": {
+    const vrmFile = pos[1];
+    if (!vrmFile) die("usage: fmworld avatar-check <world.json> <avatar.vrm>");
+    const w = loadWorld(file);
+    let names = null;
+    try { names = vrmBodySliderNames(readFileSync(vrmFile).toString("base64")); } catch { names = null; }
+    if (!names) {
+      console.log("warn: unparseable GLB or no Body node in " + vrmFile + " - name check skipped");
+      break;
+    }
+    const canon = new Set([...names].map(morphCanon));
+    const errs = [];
+    let n = 0;
+    for (const s of allStats(w)) {
+      for (const b of s.morphBindings || []) {
+        if (!b || typeof b.name !== "string" || !b.name) continue;
+        n++;
+        if (!canon.has(morphCanon(b.name))) {
+          errs.push(`stat ${s.id}: morph binding "${b.name}" matches no Body slider in ${basename(vrmFile)} - the editor shows "Not on this model"; sliders: ${[...names].join(", ")}`);
+        }
+      }
+    }
+    if (errs.length) { console.error("ERRORS:\n" + errs.join("\n")); process.exit(1); }
+    console.log(`ok: ${n} morph binding names resolve against ${basename(vrmFile)} (${names.size} Body sliders)`);
+    break;
+  }
   case "validate": {
     const w = loadWorld(file);
     const { errs, warns } = validate(w, { verbose: flags.verbose === true });
