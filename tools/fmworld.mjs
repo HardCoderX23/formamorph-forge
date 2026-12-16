@@ -1628,7 +1628,7 @@ function validate(w, { verbose = false } = {}) {
   for (const d of w.dictionaries || []) for (const e of d.entries || []) {
     if (e.key !== undefined && !Array.isArray(e.key)) errs.push(`dict entry ${e.id}: key must be an array of strings`);
     // app rule dictionary-entry-inert: inert means neither key array has entries
-    if (!e.constant && !(e.key || []).some(Boolean) && !(e.secondaryKeys || []).some(Boolean)) errs.push(`dict entry ${e.id} is inert: no keys, no secondary keys and not constant, so it can never fire`);
+    if (!e.constant && !(e.key || []).some(Boolean) && !(e.secondaryKeys || []).some(Boolean)) errs.push(`dictionary-entry-inert: dict entry ${e.id} is inert: no keys, no secondary keys and not constant, so it can never fire`);
     if (e.position && !["before", "after"].includes(e.position)) errs.push(`dict entry ${e.id}: position must be before|after`);
   }
 

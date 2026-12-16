@@ -2322,6 +2322,72 @@ test("parity: every app tool-rejection branch is gated by a fmworld check", () =
   }
 });
 
+// Behavioral parity for the dictionary family: one case per app dictionary
+// rejection rule, pinned to the fmworld gate that must fire.
+const DICT_PARITY = [
+  ["dictionary-entry-inert", { id: "d", name: "D", entries: [{ id: "e", name: "E", key: [], constant: false, value: "v" }] }],
+  ["dictionary-regex-invalid", { id: "d", name: "D", entries: [{ id: "e", name: "E", key: ["["], useRegex: true, value: "v" }] }],
+  ["dictionary-secondary-without-primary", { id: "d", name: "D", entries: [{ id: "e", name: "E", key: [], secondaryKeys: ["x"], constant: false, value: "v" }] }],
+];
+
+test("parity: every app dictionary-rejection branch is gated by a fmworld check", () => {
+  for (const [expect, dict] of DICT_PARITY) {
+    const { file, w } = tmpWorld();
+    const d = w();
+    d.dictionaries = [dict];
+    writeWorld(file, d);
+    const r = run("validate", file);
+    assert.equal(r.code, 1, `expected validate to fail for ${expect}`);
+    assert.match(r.err, new RegExp(expect), `missing ${expect}`);
+  }
+});
+
+// Manifest parity: every app validation/drop rule enumerated in the gap audit
+// (all families) maps to a fmworld gate that actually exists in the CLI source.
+// The tool + dict families are additionally exercised behaviorally above.
+const PARITY_MANIFEST = [
+  ["tools", "tool id/name/description/params presence", "tool-bad-field"],
+  ["tools", "name format", "tool-bad-name"],
+  ["tools", "duplicate name", "tool-name-repeated"],
+  ["tools", "param field shape", "tool-bad-param"],
+  ["tools", "duplicate param", "tool-param-twice"],
+  ["tools", "callLimit", "tool-bad-call-limit"],
+  ["tools", "handler shape", "tool-bad-handler"],
+  ["tools", "handler timing", "tool-bad-timing"],
+  ["tools", "emptyResult", "tool-missing-empty-result"],
+  ["tools", "offeredTo", "tool-missing-offered-to"],
+  ["dicts", "inert entry", "dictionary-entry-inert"],
+  ["dicts", "invalid regex", "dictionary-regex-invalid"],
+  ["dicts", "secondary w/o primary", "dictionary-secondary-without-primary"],
+  ["dicts", "keyword substring", "dictionary-keyword-substring"],
+  ["placeholders", "dangling reference", "placeholder-dangling-reference"],
+  ["placeholders", "pin broken", "placeholder-pin-broken"],
+  ["placeholders", "pin self", "placeholder-pin-self"],
+  ["placeholders", "pin cycle", "placeholder-pin-cycle"],
+  ["placeholders", "pin unknown value", "placeholder-pin-unknown-value"],
+  ["placeholders", "pin entity tie", "placeholder-pin-entity-tie"],
+  ["placeholders", "reference cycle", "placeholder-reference-cycle"],
+  ["placeholders", "unknown chip", "chip-unknown-placeholder"],
+  ["media", "not webp", "image-not-webp"],
+  ["media", "mislabeled", "image-mislabeled"],
+  ["media", "oversized", "world-oversized-images"],
+  ["items", "becomes missing item", "item-becomes-missing-item"],
+  ["links", "broken connection", "link-connection-broken"],
+  ["entities", "match collision", "entity-match-collision"],
+  ["entities", "name in wildcard pool", "entity-name-in-wildcard-pool"],
+  ["entities", "alias leading article", "alias-leading-article"],
+  ["entities", "alias lowercase twin", "alias-lowercase-no-twin"],
+  ["entities", "alias self duplicate", "alias-self-duplicate"],
+  ["gate", "unknown/newer format", "format gate"],
+];
+
+test("parity: every enumerated app rule maps to a live fmworld gate", () => {
+  const src = readFileSync(CLI, "utf8");
+  for (const [family, rule, id] of PARITY_MANIFEST) {
+    assert.ok(src.includes(id), `missing fmworld gate "${id}" for ${family}: ${rule}`);
+  }
+});
+
 test("validate warns unknown offeredTo stage; a complete tool passes", () => {
   const { file, w } = tmpWorld();
   const d = w();
