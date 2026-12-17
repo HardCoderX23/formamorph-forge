@@ -79,8 +79,8 @@ morphBindings=[...]`.
 
 ### Descriptor semantics (the trap)
 
-The runtime picks **the first descriptor in array order whose `threshold` is ≥ the
-stat's percent value**, where percent = `(value - min) / (max - min) * 100`
+The runtime picks **the first descriptor in ascending threshold order whose `threshold`
+is ≥ the stat's percent value**, where percent = `(value - min) / (max - min) * 100`
 (the editor labels the unit "percentOfMax"; with `min: 0` the two formulas agree).
 
 - Thresholds must be **ascending**; bands are `(prevThreshold, threshold]`.
@@ -88,7 +88,9 @@ stat's percent value**, where percent = `(value - min) / (max - min) * 100`
   With `"raw"`, thresholds are raw stat values.
 - **Gotcha:** for a stat whose range isn't 0-100 (e.g. Height in cm, min 0 / max 200),
   percent-of-range and percent-of-max differ unless `min: 0`. Prefer `min: 0` and
-  percent thresholds = value / max * 100.
+  percent thresholds = value / max * 100. With a negative floor, percent thresholds
+  are measured from the floor: 0% is min, so a threshold of 0 is not "zero", and a
+  negative threshold lands below min and can never fire.
 - Keep the top threshold at 100 (or cover the whole range) or high values get no
   descriptor ("Unknown" in the UI).
 - `value` should equal `starting` in the file; trait modifiers shift `value` at
@@ -334,9 +336,15 @@ valueId must point at the DISABLED variant).
 
 - `type: "percentage"` stats must carry `min: 0, max: 100` (app rule
   `stat-percentage-bounds`).
-- With `thresholdUnit: "percent"`, descriptor thresholds are percentages **of max**,
-  not raw values: a stat with `max: 200` and a top threshold of 100 covers up to 200.
-  Compare starting values against `max * top / 100`, never against the raw threshold.
+- With `thresholdUnit: "percent"`, thresholds are percentages **of the min-to-max
+  span**, not of max and not raw values: a threshold sits at raw value
+  `min + threshold / 100 * (max - min)`. With `min: 0` that equals percent-of-max
+  (a `min: 0, max: 200` stat with a top threshold of 100 covers up to 200); with a
+  negative floor it does not. Keep percent thresholds inside 0-100: one that maps
+  outside the stat's min-max (a negative threshold, say) can never fire -
+  `fmworld lint` and the app's bench rule `stat-descriptor-out-of-range` flag it.
+  Compare starting values against the top threshold's raw value, never against the
+  stored threshold.
 - `worldOverview.weather` may set `defaultWeather` and per-opening `weather`; allowed
   kinds: `clear, rain, snow, storm, blizzard, hail, fog, sandstorm, ashfall,
   fallingLeaves, brightSun`.

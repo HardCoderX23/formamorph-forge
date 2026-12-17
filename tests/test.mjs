@@ -643,6 +643,45 @@ test("lint covers story-support rules: chips, regexes, thresholds, weather, boun
   assert.match(out, /starting value 200 sits above the top descriptor/);
 });
 
+test("lint flags descriptor thresholds outside the stat's range (app rule stat-descriptor-out-of-range)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  // Softlock Debt/Her Money pattern: percent thresholds over a negative floor. -1% of
+  // the -100000..10000000 span lands at -201000, below the floor - the band never fires.
+  d.stats.push({ id: "debt", name: "Debt", type: "number", description: "", min: -100000, max: 10000000, value: 0, starting: 0, regen: 0, thresholdUnit: "percent", descriptors: [
+    { id: "debt-credit", threshold: -1, description: "Credit owed to him" },
+    { id: "debt-program", threshold: 100, description: "Owed to the program" } ] });
+  // percent threshold above max
+  d.stats.push({ id: "over", name: "Over", type: "number", description: "", min: 0, max: 100, value: 50, starting: 50, regen: 0, thresholdUnit: "percent", descriptors: [
+    { id: "o1", threshold: 150, description: "Too high" } ] });
+  // raw threshold outside the range
+  d.stats.push({ id: "rawout", name: "Rawout", type: "number", description: "", min: 0, max: 100, value: 50, starting: 50, regen: 0, thresholdUnit: "raw", descriptors: [
+    { id: "r1", threshold: 150, description: "Too high" } ] });
+  // negative floor banded on the span (the-road MG Affection pattern): no finding
+  d.stats.push({ id: "aff", name: "Aff", type: "number", description: "", min: -4, max: 4, value: 0, starting: 0, regen: 0, thresholdUnit: "percent", descriptors: [
+    { id: "a1", threshold: 0, description: "Enemy" },
+    { id: "a2", threshold: 50, description: "Acquaintance" },
+    { id: "a3", threshold: 100, description: "Soulmates" } ] });
+  writeWorld(file, d);
+  const out = run("lint", file).out;
+  assert.match(out, /stat debt: descriptor "Credit owed to him" threshold -1 lands at raw -201000, outside the stat's range -100000\.\.10000000/);
+  assert.match(out, /stat over: descriptor "Too high" threshold 150 lands at raw 150, outside the stat's range 0\.\.100/);
+  assert.match(out, /stat rawout: descriptor "Too high" threshold 150 lands at raw 150, outside the stat's range 0\.\.100/);
+  assert.doesNotMatch(out, /stat aff:/);
+});
+
+test("lint start-above-top descriptor reads percent thresholds over the span", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  // min -10 / max 30, top threshold 0 -> raw -10 (0% of the span is the floor, not zero);
+  // a start of 0 sits above the top band. Percent-of-max would have computed 0 and missed it.
+  d.stats.push({ id: "dngr", name: "Dngr", type: "number", description: "", min: -10, max: 30, value: 0, starting: 0, regen: 0, thresholdUnit: "percent", descriptors: [
+    { id: "d1", threshold: 0, description: "Quiet" } ] });
+  writeWorld(file, d);
+  const out = run("lint", file).out;
+  assert.match(out, /stat dngr: starting value 0 sits above the top descriptor \(effective -10\)/);
+});
+
 test("lint flags dangling statGroup/placeholderGroup references", () => {
   const { file, w } = tmpWorld();
   const d = w();

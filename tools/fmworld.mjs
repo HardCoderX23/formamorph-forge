@@ -3207,21 +3207,40 @@ switch (cmd) {
       if (g.parentId != null && !pgIds.has(g.parentId)) warns.push(`placeholderGroup ${g.id}: parentId ${g.parentId} matches no placeholderGroup`);
       if (g.system != null && g.system !== "blueprints") warns.push(`placeholderGroup ${g.id}: unknown system value "${g.system}" (only "blueprints" is defined)`);
     }
-    // stats: duplicate descriptor thresholds, uncovered starting values, percentage bounds.
-    // With thresholdUnit "percent", descriptor thresholds are percentages OF MAX, so the
-    // effective ceiling is max*top/100; the app's stat-percentage-bounds rule keys on
-    // type "percentage" (not thresholdUnit) and expects min 0 / max 100 there.
+    // stats: duplicate descriptor thresholds, thresholds outside the stat's range,
+    // uncovered starting values, percentage bounds. Threshold geometry mirrors the app
+    // (formamorph-source src/lib/statDescriptorGeometry.ts thresholdValue): a "percent"
+    // threshold is a share of the min->max span, so it sits at raw value
+    // min + threshold/100 * (max - min); percent-of-max and percent-of-span agree only
+    // when min is 0. The app's stat-percentage-bounds rule keys on type "percentage"
+    // (not thresholdUnit) and expects min 0 / max 100 there.
+    const round2 = (n) => Math.round(n * 100) / 100;
+    const thresholdRaw = (s, t) => {
+      if (String(s.type || "").toLowerCase() === "percentage" || s.thresholdUnit === "percent") {
+        const min = s.min ?? 0;
+        return min + (t / 100) * ((s.max ?? 100) - min);
+      }
+      return t;
+    };
     for (const s of allStats(w)) {
       const seenTh = new Set();
       for (const d of s.descriptors || []) {
         if (seenTh.has(d.threshold)) warns.push(`stat ${s.id}: duplicate descriptor threshold ${d.threshold} ("${d.description}")`);
         seenTh.add(d.threshold);
+        // app rule stat-descriptor-out-of-range (bench warning): a threshold whose raw
+        // value falls outside the stat's own min-max can never apply - the app tells
+        // the author the neighbouring band covers the rest of the range.
+        const raw = thresholdRaw(s, d.threshold);
+        const min = s.min ?? 0, max = s.max ?? 100;
+        if (raw < min || raw > max) {
+          warns.push(`stat ${s.id}: descriptor "${d.description}" threshold ${d.threshold} lands at raw ${round2(raw)}, outside the stat's range ${min}..${max} - the band never applies (app rule stat-descriptor-out-of-range)`);
+        }
       }
       const th = (s.descriptors || []).map((d) => d.threshold);
       if (th.length) {
         const top = Math.max(...th);
-        const effTop = s.thresholdUnit === "percent" ? (s.max ?? 100) * top / 100 : top;
-        if (s.starting > effTop) warns.push(`stat ${s.id}: starting value ${s.starting} sits above the top descriptor (effective ${effTop}) - the start has no descriptor`);
+        const effTop = thresholdRaw(s, top);
+        if (s.starting > effTop) warns.push(`stat ${s.id}: starting value ${s.starting} sits above the top descriptor (effective ${round2(effTop)}) - the start has no descriptor`);
       }
       if (String(s.type || "").toLowerCase() === "percentage" && (s.min !== 0 || s.max !== 100)) warns.push(`stat ${s.id}: type percentage but min/max are ${s.min}/${s.max} (the app expects 0/100)`);
     }
