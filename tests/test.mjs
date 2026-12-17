@@ -389,13 +389,15 @@ test("lint --fail-on-warns fails on warnings but not on infos alone", () => {
   assert.equal(strictWarns.code, 1, "--fail-on-warns must exit 1 when warnings exist");
 });
 
-test("lint flags missing playerDescription and entity-less locations (app rule parity)", () => {
+test("lint flags missing playerDescription (info) and entity-less locations (warn, raised above the app)", () => {
   const { file } = tmpWorld();
-  // scaffold: pc-player is customPersona with no playerDescription, and loc-start
-  // is referenced by no non-persona entity -> both app lint classes fire as infos
+  // scaffold: pc-player is customPersona with no playerDescription (info), and
+  // loc-start is referenced by no non-persona entity. The app classifies
+  // location-no-entities as info; fmworld raises it to a warning so the ship
+  // gate fails until the location is occupied.
   const out = run("lint", file).out;
   assert.match(out, /info: entity pc-player \(Player\) has no playerDescription/);
-  assert.match(out, /info: location loc-start \(Starting Location\) contains no entities/);
+  assert.match(out, /warn: location loc-start \(Starting Location\) contains no entities/);
   // placing a non-persona entity clears the location class (customPersona placements
   // do NOT count toward "contains entities", mirroring the app's rule)
   run("add-ent", file, "--id", "npc", "--name", "NPC", "--type", "Person");
@@ -588,7 +590,7 @@ test("place assigns and removes entity placement; lint mirrors app rules", () =>
   run("add-ent", file, "--id", "npc", "--name", "NPC");
   let r = run("lint", file);
   assert.match(r.out, /entity npc .*placed in no location/);
-  assert.match(r.out, /info: location loc-start/);
+  assert.match(r.out, /warn: location loc-start/);
   run("place", file, "ent:npc", "--at", "loc-start");
   const ent = w().entities.find((e) => e.id === "npc");
   assert.equal(ent.routines.length, 1);
@@ -603,7 +605,7 @@ test("place assigns and removes entity placement; lint mirrors app rules", () =>
   assert.equal(run("validate", file).code, 0);
   r = run("lint", file);
   assert.doesNotMatch(r.out, /placed in no location/);
-  assert.doesNotMatch(r.out, /info: location loc-start/);
+  assert.doesNotMatch(r.out, /contains no entities/);
   run("place", file, "ent:npc", "--remove");
   assert.equal((w().entities.find((e) => e.id === "npc").routines || []).length, 0);
   assert.match(run("lint", file).out, /placed in no location/);
@@ -1611,10 +1613,13 @@ function makeLintClean(w) {
   return w;
 }
 
-// A correctly build-stamped world: scaffold -> lint-clean -> split ->
+// A correctly build-stamped world: scaffold -> occupy the starting location
+// (check gates location-no-entities at warning level) -> lint-clean -> split ->
 // build.yaml (title template + semver) -> compile with the resolved stamp.
 function stampedWorld() {
   const { dir, file } = tmpWorld("Stamp World");
+  assert.equal(run("add-ent", file, "--id", "npc", "--name", "NPC").code, 0);
+  assert.equal(run("place", file, "ent:npc", "--at", "loc-start").code, 0);
   writeWorld(file, makeLintClean(JSON.parse(readFileSync(file, "utf8"))));
   const srcdir = join(dir, "src");
   assert.equal(run("split", file, srcdir).code, 0);

@@ -3286,7 +3286,9 @@ switch (cmd) {
     // locations
     for (const l of w.locations || []) {
       if (!l.imageTags) warns.push(`location ${l.id} has no imageTags`);
-      if (!presenceByLoc.has(l.id)) infos.push(`location ${l.id} (${l.name}) contains no entities`);
+      // App rule location-no-entities ships at info severity; this lint raises it to
+      // a warning on purpose - an empty location is a ship blocker here, not a note.
+      if (!presenceByLoc.has(l.id)) warns.push(`location ${l.id} (${l.name}) contains no entities - place an entity here (fmworld place) or the location ships empty (app rule location-no-entities)`);
       const touched = (w.connections || []).some((c) => c.a === l.id || c.b === l.id);
       const kids = (w.locations || []).some((x) => x.parentId === l.id);
       if (!touched && !kids && !l.isStarting) warns.push(`location ${l.id} has no connections and no children`);
