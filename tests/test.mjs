@@ -3035,3 +3035,130 @@ test("avatar-check skips unparseable avatars instead of failing", () => {
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /skipped/);
 });
+
+// ---------- external dictionaries (shared books) ----------
+
+const SHARED_BOOK = `id: test-shared
+name: Test Shared Book
+enabled: true
+description: Shared vocabulary for the fixture world.
+entries:
+  - id: ts-cage
+    enabled: true
+    name: Cage
+    key:
+      - cage
+      - padlock
+    value: "A shared cage definition the worlds instance."
+    constant: true
+`;
+
+function externalFixture() {
+  const { dir, file } = tmpWorld();
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  const dicts = join(dir, "dicts");
+  mkdirSync(join(dicts, "dictionaries"), { recursive: true });
+  writeFileSync(join(dicts, "dictionaries", "testbook.yaml"), SHARED_BOOK);
+  return { dir, file, srcdir, dicts };
+}
+
+function declareExternal(srcdir, name) {
+  const idx = join(srcdir, "dictionaries", "index.yaml");
+  const ids = YAML.parse(readFileSync(idx, "utf8")) || [];
+  ids.push(`external:${name}`);
+  writeFileSync(idx, YAML.stringify(ids, { lineWidth: 0 }));
+}
+
+test("compile inlines external dictionaries declared in the index", () => {
+  const { file, srcdir, dicts } = externalFixture();
+  declareExternal(srcdir, "testbook");
+  const r = run("compile", file, srcdir, "--dicts", dicts);
+  assert.equal(r.code, 0, r.err);
+  const w = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(w.dictionaries.length, 1);
+  assert.equal(w.dictionaries[0].id, "test-shared");
+  assert.equal(w.dictionaries[0].entries[0].id, "ts-cage");
+  // no per-world copy of the shared book is written into src
+  assert.ok(!existsSync(join(srcdir, "dictionaries", "test-shared.yaml")));
+});
+
+test("compile fails closed when a declared external dictionary is missing or malformed", () => {
+  const { file, srcdir, dicts } = externalFixture();
+  const idx = join(srcdir, "dictionaries", "index.yaml");
+  writeFileSync(idx, YAML.stringify(["external:nope"], { lineWidth: 0 }));
+  const r = run("compile", file, srcdir, "--dicts", dicts);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /external dictionary "nope" not found/);
+  writeFileSync(join(dicts, "dictionaries", "testbook.yaml"), "name: No id, no entries\n");
+  writeFileSync(idx, YAML.stringify(["external:testbook"], { lineWidth: 0 }));
+  const r2 = run("compile", file, srcdir, "--dicts", dicts);
+  assert.equal(r2.code, 1);
+  assert.match(r2.err, /carries no id/);
+});
+
+test("external books round-trip and the src-sync gate covers them", () => {
+  const { file, srcdir, dicts } = externalFixture();
+  declareExternal(srcdir, "testbook");
+  assert.equal(run("compile", file, srcdir, "--dicts", dicts).code, 0);
+  let r = run("sources-status", file, srcdir, "--dicts", dicts);
+  assert.equal(r.code, 0, r.out + r.err);
+  // editing the shared book without recompiling is drift
+  writeFileSync(join(dicts, "dictionaries", "testbook.yaml"), SHARED_BOOK.replace("padlock", "chain"));
+  r = run("sources-status", file, srcdir, "--dicts", dicts);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /drift|recompile/);
+  // recompile picks the book back up; split preserves the declaration and
+  // writes no local copy; the round trip stays byte-identical
+  assert.equal(run("compile", file, srcdir, "--dicts", dicts).code, 0);
+  const before = readFileSync(file, "utf8");
+  assert.equal(run("split", file, srcdir).code, 0);
+  const idx = YAML.parse(readFileSync(join(srcdir, "dictionaries", "index.yaml"), "utf8"));
+  assert.deepEqual(idx, ["external:testbook"]);
+  assert.ok(!existsSync(join(srcdir, "dictionaries", "test-shared.yaml")));
+  assert.equal(run("compile", file, srcdir, "--dicts", dicts).code, 0);
+  assert.equal(readFileSync(file, "utf8"), before);
+});
+
+test("lint gates key collisions involving an imported book (dict-key-collision)", () => {
+  const { file, srcdir, dicts } = externalFixture();
+  declareExternal(srcdir, "testbook");
+  assert.equal(run("compile", file, srcdir, "--dicts", dicts).code, 0);
+  // a local book entry claiming the same key as the shared book collides
+  const d = JSON.parse(readFileSync(file, "utf8"));
+  d.dictionaries.push({
+    id: "dict-local", name: "Local", enabled: true, description: "", thumbnail: null,
+    entries: [{ id: "loc-cage", enabled: true, name: "Local cage", key: ["cage"], value: "World-specific instance.", constant: true }],
+  });
+  writeWorld(file, d);
+  const out = run("lint", file, "--dicts", dicts).out;
+  assert.match(out, /dict-key-collision: keyword "cage" is claimed by test-shared\/ts-cage \+ dict-local\/loc-cage/);
+  assert.match(out, /rename or deconflict one side/);
+  const strict = run("lint", file, "--dicts", dicts, "--fail-on-warns");
+  assert.equal(strict.code, 1);
+  // without the declaration, the same overlap is plain cross-book info (no gate)
+  writeFileSync(join(srcdir, "dictionaries", "index.yaml"), YAML.stringify([], { lineWidth: 0 }));
+  const out2 = run("lint", file).out;
+  assert.doesNotMatch(out2, /dict-key-collision/);
+  assert.match(out2, /dict keyword "cage" appears in 2 books/);
+});
+
+test("lint warns when a declaration cannot resolve a dicts root", () => {
+  const { file, srcdir } = externalFixture();
+  declareExternal(srcdir, "testbook");
+  // no --dicts and no dictionaries/ + worlds/ ancestor: the gate says it is blind
+  const out = run("lint", file).out;
+  assert.match(out, /dict-external-unresolved/);
+});
+
+test("dict-check gates shared-book shape", () => {
+  const { dicts } = externalFixture();
+  const ok = run("dict-check", join(dicts, "dictionaries", "testbook.yaml"));
+  assert.equal(ok.code, 0, ok.err);
+  assert.match(ok.out, /ok: .*testbook\.yaml \(1 entries\)/);
+  const bad = join(dicts, "dictionaries", "bad.yaml");
+  writeFileSync(bad, "id: x\nentries:\n  - name: no id\n");
+  const r = run("dict-check", bad);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /entries\[0\] carries no id/);
+});

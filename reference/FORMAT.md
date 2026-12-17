@@ -392,6 +392,29 @@ entry: `{id, enabled, name, key[string], value, constant, position}`.
   reference). The narrator reference book ("Equipment & Practice" pattern) carries
   genre vocabulary and equipment detail the AI should use precisely.
 
+### External dictionaries (shared books)
+
+A world can import a shared book by file name instead of carrying a local copy.
+In `dictionaries/index.yaml` (src), a declaration entry is `external:<name>`;
+the book lives at the repo-level `dictionaries/<name>.yaml` and holds the
+world-book shape above (`{id, name, enabled?, description?, entries[]}` - the
+standalone `formamorphKind: "dictionary"` file form is a different artifact).
+
+- `compile` resolves each declaration and inlines the book at its declared
+  index position; the src-sync gate covers it like any other source. A
+  declaration that resolves to no well-formed book fails the compile closed.
+- The dicts root is `--dicts <dir>`, else the nearest ancestor of the srcdir's
+  parent carrying both `dictionaries/` and `worlds/` (the repo layout
+  convention). `split` preserves the declaration by position and never copies
+  the shared book into the world; a fresh split bootstraps every book local.
+- `fmworld dict-check <book.yaml> [...]` gates the book shape standalone, so a
+  broken shared book fails before any world compile touches it.
+- `lint` resolves the declarations (src beside the json) and gates a keyword
+  collision involving an imported book as a warning (`dict-key-collision`);
+  local-vs-local cross-book overlap stays an info. A declaration with no
+  resolvable root is a warning (`dict-external-unresolved`) - the collision
+  gate stays blind until the root is found.
+
 ## Dictionary files (standalone reusable lorebooks)
 
 A **dictionary file** is a reusable, world-independent book in the app's importable
@@ -422,7 +445,9 @@ UI; `fmworld dict-import-world` converts a world's embedded `dictionaries[]` int
   pairs, inert entries, invalid regexes, duplicate keywords across entries).
 - `fmworld lint` (world level) runs dictionary keyword hygiene on top of that:
   a keyword repeated inside one book is a warning (entries compete for the
-  trigger); cross-book repeats and same-book substring clusters are infos.
+  trigger); a cross-book collision involving an imported external book is a
+  warning (`dict-key-collision` - see "External dictionaries" above); plain
+  cross-book repeats and same-book substring clusters are infos.
   Giving `fmworld lint` several world files adds shared-kb parity infos (a
   book id present in several worlds must keep the same keyword set - a
   missing keyword is sync drift).

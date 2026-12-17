@@ -6,9 +6,9 @@
 // <file>.bak.
 // See ../reference/FORMAT.md for the schema and ../SKILL.md for usage.
 
-import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve as pathResolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import YAML from "yaml";
@@ -2275,7 +2275,7 @@ function stampExpectation(worldJsonPath) {
 // checked when lint is given several world files).
 function dictKeyHygiene(worlds, warns, infos) {
   const cap = (list, n) => (list.length > n ? list.slice(0, n).join(", ") + ` ...+${list.length - n}` : list.join(", "));
-  worlds.forEach(({ name, w }) => {
+  worlds.forEach(({ name, w, extBooks }) => {
     const byKey = new Map(); // keyword -> [{book, ent}]
     for (const b of w.dictionaries || []) {
       for (const e of b.entries || []) {
@@ -2294,7 +2294,15 @@ function dictKeyHygiene(worlds, warns, infos) {
       if (books.size === 1) {
         warns.push(`${name}: dict keyword "${k}" repeated inside book ${hits[0].book} (${where}) - entries compete for the trigger`);
       } else {
-        infos.push(`${name}: dict keyword "${k}" appears in ${books.size} books (${where})`);
+        // A collision involving an imported (external) book gates: the shared
+        // book's vocabulary competes with the world's own entries. Local-vs-local
+        // cross-book overlap stays info (vocabulary reuse, not a ship blocker).
+        const extHit = extBooks && hits.find((h) => extBooks.has(h.book));
+        if (extHit) {
+          warns.push(`${name}: dict-key-collision: keyword "${k}" is claimed by ${where} - external book ${extBooks.get(extHit.book)} competes with the world's entries; rename or deconflict one side (the app fires one trigger per key)`);
+        } else {
+          infos.push(`${name}: dict keyword "${k}" appears in ${books.size} books (${where})`);
+        }
       }
     }
     // substring clusters inside one book (matchWholeWords usually tames
@@ -2411,7 +2419,7 @@ function repairParity(worlds, drift) {
         }
         entry.key = [...(entry.key || []), ...missing];
         writeFileSync(bookPath, yamlDump(book));
-        const world = compileWorld(srcdir);
+        const world = compileWorld(srcdir, resolveDictsRoot(srcdir, f1(flags, "dicts")));
         const { errs } = validate(world);
         if (errs.length) {
           console.error(`repair: ${name}: recompiled world failed validation - NOT written:\n${errs.join("\n")}`);
@@ -2526,6 +2534,72 @@ function inlineImageRef(img, srcdir) {
   return img;
 }
 
+// ---------- external dictionaries (shared books) ----------
+// A world's dictionaries index may declare shared books by file name:
+// "external:<name>" resolves to <dictsRoot>/dictionaries/<name>.yaml, a book
+// in the world-book shape ({id, name, enabled?, description?, entries}). The
+// book inlines into the compiled world at its declared index position; the
+// src-sync gate covers it like any other source. The dicts root is the
+// --dicts value, else the nearest ancestor of srcdir's parent carrying both
+// dictionaries/ and worlds/ (the repo convention: worlds/<world>/src plus
+// dictionaries/<name>.yaml at the root).
+
+function bookShapeIssues(book, label) {
+  const issues = [];
+  if (!book || typeof book !== "object" || Array.isArray(book)) {
+    issues.push(`${label}: must be a mapping`);
+    return issues;
+  }
+  if (typeof book.id !== "string" || !book.id) issues.push(`${label}: carries no id`);
+  if (!Array.isArray(book.entries)) {
+    issues.push(`${label}: carries no entries array`);
+    return issues;
+  }
+  book.entries.forEach((e, i) => {
+    if (!e || typeof e !== "object") { issues.push(`${label}: entries[${i}] is not a mapping`); return; }
+    if (typeof e.id !== "string" || !e.id) issues.push(`${label}: entries[${i}] carries no id`);
+    if (e.key !== undefined && (!Array.isArray(e.key) || e.key.some((k) => typeof k !== "string"))) {
+      issues.push(`${label}: entry ${typeof e.id === "string" ? e.id : i} key must be an array of strings`);
+    }
+  });
+  return issues;
+}
+
+function readExternalBook(dictsRoot, name, ctx) {
+  const abs = join(dictsRoot, "dictionaries", `${name}.yaml`);
+  if (!existsSync(abs)) die(`${ctx}: external dictionary "${name}" not found at ${abs}`);
+  const book = yamlRead(abs);
+  const issues = bookShapeIssues(book, `${ctx}: external dictionary "${name}"`);
+  if (issues.length) die(issues.join("; "));
+  return book;
+}
+
+// The external:<name> declarations of one world's dictionaries index, or null
+// when the world has no index or declares none.
+function externalDeclMap(srcdir) {
+  const idx = join(srcdir, "dictionaries", "index.yaml");
+  if (!existsSync(idx)) return null;
+  const ids = yamlRead(idx);
+  if (!Array.isArray(ids)) return null;
+  const decls = ids
+    .filter((x) => typeof x === "string" && x.startsWith("external:"))
+    .map((x) => x.slice("external:".length));
+  return decls.length ? decls : null;
+}
+
+const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+
+function resolveDictsRoot(srcdir, explicit) {
+  if (typeof explicit === "string") return pathResolve(explicit);
+  let dir = dirname(pathResolve(srcdir));
+  for (;;) {
+    if (isDir(join(dir, "dictionaries")) && isDir(join(dir, "worlds"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
 function splitWorld(w, srcdir) {
   mkdirSync(srcdir, { recursive: true });
   mkdirSync(join(srcdir, "system"), { recursive: true });
@@ -2553,8 +2627,22 @@ function splitWorld(w, srcdir) {
     const arr = w[coll];
     if (!Array.isArray(arr)) continue;
     mkdirSync(join(srcdir, coll), { recursive: true });
-    writeFileSync(join(srcdir, coll, "index.yaml"), yamlDump(arr.map((n) => n.id)));
+    // Dictionaries: an existing index may declare shared books as
+    // "external:<name>". The declaration survives a re-split by position
+    // (index order IS array order), and no copy of the shared book is ever
+    // written into the world (no per-world copies); a stale local file from
+    // before the declaration is removed. A fresh split bootstraps every book
+    // as a local file - externality is a src-side authoring declaration.
+    const prev = coll === "dictionaries" && existsSync(join(srcdir, coll, "index.yaml"))
+      ? yamlRead(join(srcdir, coll, "index.yaml")) : null;
+    const markers = arr.map((n, i) => (Array.isArray(prev) && typeof prev[i] === "string" && prev[i].startsWith("external:") ? prev[i] : null));
+    writeFileSync(join(srcdir, coll, "index.yaml"), yamlDump(arr.map((n, i) => markers[i] || n.id)));
     arr.forEach((node, i) => {
+      if (markers[i]) {
+        const stale = join(srcdir, coll, `${node.id}.yaml`);
+        if (existsSync(stale)) unlinkSync(stale);
+        return;
+      }
       const nc = structuredClone(node);
       if (Array.isArray(nc.images)) {
         // extra entry fields (tags/usage + future provenance) ride
@@ -2601,7 +2689,7 @@ function resolveTraitGroupRefs(world) {
   return world;
 }
 
-function compileWorld(srcdir) {
+function compileWorld(srcdir, dictsRoot) {
   const manifestPath = join(srcdir, "world.yaml");
   if (!existsSync(manifestPath)) die(`no world.yaml under ${srcdir} (run split first?)`);
   const manifest = yamlRead(manifestPath);
@@ -2619,6 +2707,12 @@ function compileWorld(srcdir) {
     } else if (existsSync(abs) && statSync(abs).isDirectory()) {
       const ids = yamlRead(join(abs, "index.yaml")) || [];
       world[key] = ids.map((id) => {
+        if (key === "dictionaries" && typeof id === "string" && id.startsWith("external:")) {
+          if (!dictsRoot) {
+            die(`dictionary index declares ${id} but no dicts root resolved - pass --dicts <dir> (a directory holding dictionaries/ and worlds/)`);
+          }
+          return readExternalBook(dictsRoot, id.slice("external:".length), "compile");
+        }
         const node = yamlRead(join(abs, `${id}.yaml`));
         if (node && Array.isArray(node.images)) node.images = node.images.map((img) => inlineImageRef(img, srcdir));
         return node;
@@ -3160,9 +3254,28 @@ switch (cmd) {
     break;
   }
   case "lint": {
-    const worlds = [file, ...pos.slice(1)].map((f) => ({ name: basename(f), file: f, w: loadWorld(f) }));
-    const w = worlds[0].w;
     const warns = [], infos = [];
+    const dictsFlag = typeof f1(flags, "dicts") === "string" ? f1(flags, "dicts") : undefined;
+    // External dictionaries: a world's src index may declare shared books
+    // (external:<name>). Lint resolves them so a cross-book key collision
+    // involving an imported book gates as a warning (dict-key-collision);
+    // worlds without declarations keep the pre-external classification.
+    const worlds = [file, ...pos.slice(1)].map((f) => {
+      const srcdir = join(dirname(f), "src");
+      const decls = existsSync(srcdir) ? externalDeclMap(srcdir) : null;
+      let extBooks = null;
+      if (decls) {
+        const root = resolveDictsRoot(srcdir, dictsFlag);
+        extBooks = new Map();
+        if (!root) {
+          warns.push(`${basename(f)}: dict-external-unresolved: src declares ${decls.length} external dictionary(ies) but no dicts root (a dictionaries/ + worlds/ ancestor) resolved - pass --dicts <dir> and the collision gate stays blind until then`);
+        } else {
+          for (const name of decls) extBooks.set(readExternalBook(root, name, `lint: ${basename(f)}`).id, name);
+        }
+      }
+      return { name: basename(f), file: f, w: loadWorld(f), extBooks };
+    });
+    const w = worlds[0].w;
     dictKeyHygiene(worlds, warns, infos);
     // stamp drift: build.yaml carries a semver but the shipped displayed name
     // lacks the suffix (compile-from-src waves bypass the stamp; the policy in
@@ -3658,6 +3771,25 @@ switch (cmd) {
   }
 
   // ---- world sources (split / compile / migrate / sources-status) ----
+  case "dict-check": {
+    // Shape gate for shared dictionary books (dictionaries/<name>.yaml): the
+    // world-book shape compile inlines, validated standalone so a broken
+    // shared book fails before any world compile touches it.
+    if (!pos.length) die("usage: fmworld dict-check <book.yaml> [...]");
+    let bad = 0;
+    for (const f of pos) {
+      const book = yamlRead(f);
+      const issues = bookShapeIssues(book, basename(f));
+      if (issues.length) {
+        bad++;
+        console.error(`invalid: ${issues.join("; ")}`);
+      } else {
+        console.log(`ok: ${f} (${book.entries.length} entries)`);
+      }
+    }
+    if (bad) process.exit(1);
+    break;
+  }
   case "kb-parity": {
     if (pos.length < 2) die("usage: fmworld kb-parity [--repair] [--strict] <world.json> [<world.json> ...]");
     const worlds = pos.map((f) => ({ name: basename(f), file: f, w: loadWorld(f) }));
@@ -3689,8 +3821,8 @@ switch (cmd) {
     break;
   }
   case "compile": {
-    if (!pos[1]) die("usage: fmworld compile <world.json> <srcdir> [--stamp-title TITLE]");
-    const world = compileWorld(pos[1]);
+    if (!pos[1]) die("usage: fmworld compile <world.json> <srcdir> [--stamp-title TITLE] [--dicts DIR]");
+    const world = compileWorld(pos[1], resolveDictsRoot(pos[1], f1(flags, "dicts")));
     // --stamp-title sets the displayed title BEFORE the validate/write gate,
     // so a stamped compile is fail-closed like any other and its output is
     // byte-for-byte the shipped artifact (the build passes the resolved
@@ -3727,7 +3859,7 @@ switch (cmd) {
     if (!pos[1]) die("usage: fmworld migrate <world.json> <srcdir>");
     const orig = readFileSync(file, "utf8");
     splitWorld(JSON.parse(orig), pos[1]);
-    const rebuilt = compileWorld(pos[1]);
+    const rebuilt = compileWorld(pos[1], resolveDictsRoot(pos[1], f1(flags, "dicts")));
     const reser = serializeWorld(rebuilt);
     // compile resolves persona traitGroups string refs into objects (app-compat),
     // so a string-ref original round-trips in its resolved canonical form too
@@ -3871,7 +4003,7 @@ switch (cmd) {
     if (!file) die("usage: fmworld srcdiff <world.json> [<srcdir>]");
     const srcdir = pos[1] || join(dirname(file), "src");
     if (!existsSync(srcdir)) die(`no source tree at ${srcdir} (run split first?)`);
-    const compiled = compileWorld(srcdir);
+    const compiled = compileWorld(srcdir, resolveDictsRoot(srcdir, f1(flags, "dicts")));
     const onDisk = loadWorld(file);
     const lines = [];
     // build.yaml stamp: worldOverview.name is verified against the stamped
@@ -3903,7 +4035,7 @@ switch (cmd) {
     if (!file) die("usage: fmworld sources-status <world.json> [<srcdir>]");
     const srcdir = pos[1] || join(dirname(file), "src");
     if (!existsSync(srcdir)) die(`no source tree at ${srcdir} (run split first?)`);
-    const rebuilt = compileWorld(srcdir);
+    const rebuilt = compileWorld(srcdir, resolveDictsRoot(srcdir, f1(flags, "dicts")));
     const stamp = stampExpectation(file);
     if (stamp?.malformed) {
       console.error(`error: ${basename(file)}: ${stamp.malformed} - fix build.yaml (doctor checks its shape)`);
@@ -3964,10 +4096,11 @@ switch (cmd) {
     if (!file) die("usage: fmworld check <world.json> [<srcdir>]");
     const self = fileURLToPath(import.meta.url);
     const syncArgs = pos[1] ? [pos[1]] : [];
+    const dictsArgs = typeof f1(flags, "dicts") === "string" ? ["--dicts", f1(flags, "dicts")] : [];
     const stages = [
       ["validate", ["validate", file]],
-      ["lint", ["lint", file, "--fail-on-warns"]],
-      ["sync", ["sources-status", file, ...syncArgs]],
+      ["lint", ["lint", file, "--fail-on-warns", ...dictsArgs]],
+      ["sync", ["sources-status", file, ...syncArgs, ...dictsArgs]],
     ];
     const failed = [];
     for (const [name, stageArgs] of stages) {
