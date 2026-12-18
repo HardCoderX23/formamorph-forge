@@ -43,7 +43,9 @@ followed by an immediate `fmworld validate` is the sanctioned fallback.
 - **Exactly one** location with `isStarting`, exactly one `customPersona` entity.
 - **Images are base64 data-URLs** (`data:image/webp;base64,...`). Keep webp q~80;
   a fully-imaged world should stay under ~5 MB. `imageTags` on every location/entity
-  is the prompt source for generation — keep it current.
+  is the prompt source for generation — keep it current. `fmworld optimize-images <file>`
+  downscales over-budget or lossless images to lossy WebP within the engine's caps
+  (animated images are left alone); it autofires on `compile` (`--no-image-opt` skips).
 - **`statUpdates` are advisory only**: none of the app's bundled 3.3.0 worlds use
   them. Stat discipline belongs in `worldOverview.systemPrompt`; use statUpdates as
   reinforcement, never as the only gate.

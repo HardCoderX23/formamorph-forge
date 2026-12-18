@@ -1359,6 +1359,114 @@ function mediaScan(w) {
   return { infos };
 }
 
+// ---------- image downscaling (app Downscale parity) ----------
+// The app's Downscale turns every image over its budget, or stored lossless
+// (PNG, BMP, lossless WebP), into a smaller lossy WebP within the cap; animated
+// images are never touched; a result that is not smaller keeps the source. The
+// budgets mirror the engine's IMAGE_CAPS (long edge + encoded bytes per usage
+// site). Codec: sharp (WebP/JPEG/PNG/BMP decode, WebP encode) - an optional
+// dependency; when it is not installed the pass is skipped with a warning and
+// the compile still succeeds. Deterministic per sharp version (same input ->
+// same bytes), so the src-sync gate stays meaningful.
+
+const OPTIM_QUALITY = 82; // engine imageEncode QUALITY 0.82
+const OPTIM_CAPS = {
+  thumbnail: { maxDim: 1024, maxBytes: 204800 },
+  entity: { maxDim: 1280, maxBytes: 256000 },
+  background: { maxDim: 1920, maxBytes: 921600 },
+  map: { maxDim: 2560, maxBytes: 1572864 },
+};
+
+// WebP layout: RIFF....WEBP + FourCC at offset 12. "VP8 " simple lossy, "VP8L"
+// lossless, "VP8X" extended - the animation flag is byte 20 bit 1 (the engine's
+// isAnimatedWebpUrl check). "" for a non-WebP or unreadable header.
+function webpKind(buf) {
+  if (buf.length < 16) return "";
+  if (buf.slice(0, 4).toString("latin1") !== "RIFF" || buf.slice(8, 12).toString("latin1") !== "WEBP") return "";
+  const fourcc = buf.slice(12, 16).toString("latin1");
+  if (fourcc === "VP8X") return buf.length > 20 && (buf[20] & 0x02) !== 0 ? "animated" : "extended";
+  if (fourcc === "VP8L") return "lossless";
+  if (fourcc === "VP8 ") return "lossy";
+  return "other";
+}
+
+let sharpModule; // undefined = not tried yet; null = unavailable
+async function loadSharp() {
+  if (sharpModule === undefined) {
+    try { sharpModule = (await import("sharp")).default; } catch { sharpModule = null; }
+  }
+  return sharpModule;
+}
+
+// Downscale one data-URL image to its cap. Returns { url, changed, note }.
+async function downscaleImage(url, cap, sharp) {
+  const bytes = Buffer.from(dataUrlB64(url), "base64");
+  const mime = sniffImageMime(url);
+  if (mime === "image/gif") return { url, changed: false, note: "GIF skipped (re-encoding would drop animation)" };
+  const kind = mime === "image/webp" ? webpKind(bytes) : "";
+  if (kind === "animated") return { url, changed: false, note: "animated WebP skipped" };
+  const curBytes = dataUrlBytes(url);
+  const lossless = mime === "image/png" || mime === "image/bmp" || mime === "image/x-ms-bmp"
+    || kind === "lossless" || kind === "extended";
+  let meta;
+  try { meta = await sharp(bytes).metadata(); } catch { return { url, changed: false, note: "unreadable image (kept)" }; }
+  const overDim = Math.max(meta.width || 0, meta.height || 0) > cap.maxDim;
+  const overBytes = curBytes > cap.maxBytes;
+  if (!overDim && !overBytes && !lossless) return { url, changed: false, note: "within budget" };
+  let outBuf;
+  try {
+    let pipeline = sharp(bytes);
+    if (overDim) pipeline = pipeline.resize({ width: cap.maxDim, height: cap.maxDim, fit: "inside", withoutEnlargement: true });
+    outBuf = await pipeline.webp({ quality: OPTIM_QUALITY }).toBuffer();
+  } catch { return { url, changed: false, note: "re-encode failed (kept)" }; }
+  // Engine rule: keep the source unless the result is smaller.
+  if (outBuf.length >= curBytes) return { url, changed: false, note: `kept source (${curBytes}B, re-encode not smaller)` };
+  const note = `${curBytes}B -> ${outBuf.length}B` + (overDim ? `, resized to <=${cap.maxDim}px` : lossless ? ", lossless -> lossy WebP" : "");
+  return { url: `data:image/webp;base64,${outBuf.toString("base64")}`, changed: true, note };
+}
+
+// The world's embedded image slots as writable {where, cap, read, write}.
+function imageSlots(w) {
+  const slots = [];
+  const add = (where, cap, read, write) => {
+    const u = read();
+    if (typeof u === "string" && u.startsWith("data:image")) slots.push({ where, cap, read, write });
+  };
+  const wo = w.worldOverview;
+  if (wo && typeof wo === "object") {
+    add("worldOverview.thumbnail", OPTIM_CAPS.thumbnail, () => wo.thumbnail, (u) => { wo.thumbnail = u; });
+    add("worldOverview.mapBackground", OPTIM_CAPS.map, () => wo.mapBackground, (u) => { wo.mapBackground = u; });
+  }
+  const groups = [["entity", OPTIM_CAPS.entity, w.entities], ["location", OPTIM_CAPS.background, w.locations], ["item", OPTIM_CAPS.entity, w.items]];
+  for (const [label, cap, parents] of groups) {
+    (parents || []).forEach((parent) => {
+      const imgs = parent.images;
+      if (!Array.isArray(imgs)) return;
+      imgs.forEach((im, ii) => {
+        add(`${label} ${parent.id} image ${ii}`, cap,
+          () => { const cur = imgs[ii]; return cur && typeof cur === "object" ? cur.data : cur; },
+          (u) => { const cur = imgs[ii]; if (cur && typeof cur === "object") cur.data = u; else imgs[ii] = u; });
+      });
+    });
+  }
+  return slots;
+}
+
+// Downscale every over-budget or lossless image in the world to its cap, in
+// place. Returns a summary for the caller to report.
+async function downscaleWorldImages(w, sharp) {
+  const summary = { changed: 0, skipped: 0, bytesBefore: 0, bytesAfter: 0, notes: [] };
+  for (const s of imageSlots(w)) {
+    const url = s.read();
+    const res = await downscaleImage(url, s.cap, sharp);
+    summary.bytesBefore += dataUrlBytes(url);
+    summary.bytesAfter += dataUrlBytes(res.url);
+    if (res.changed) { s.write(res.url); summary.changed++; summary.notes.push(`${s.where}: ${res.note}`); }
+    else if (/skip/i.test(res.note)) summary.skipped++;
+  }
+  return summary;
+}
+
 // ---------- items / link validation (static subset) ----------
 // Static analysis of item + content-link integrity. Findings carry the
 // upstream Formamorph bench rule id. item-becomes-missing-item is an upstream
@@ -3879,6 +3987,21 @@ switch (cmd) {
     console.log(`ok: split ${basename(file)} into ${pos[1]} (${nFiles} source files)`);
     break;
   }
+  case "optimize-images": {
+    if (!file) die("usage: fmworld optimize-images <world.json>");
+    const ow = loadWorld(file);
+    const sharp = await loadSharp();
+    if (!sharp) die("optimize-images needs sharp - run npm install in the skill directory");
+    const sum = await downscaleWorldImages(ow, sharp);
+    const { errs } = validate(ow);
+    if (errs.length) { console.error("post-change validation failed:\n" + errs.join("\n")); process.exit(1); }
+    saveWorld(file, ow, { backup: !flags["no-backup"] });
+    sum.notes.forEach((n) => console.log("  " + n));
+    console.log(sum.changed
+      ? `ok: downscaled ${sum.changed} image(s) (${sum.bytesBefore} -> ${sum.bytesAfter} bytes)` + (sum.skipped ? `, ${sum.skipped} skipped` : "")
+      : `ok: every image already within budget` + (sum.skipped ? ` (${sum.skipped} animated skipped)` : ""));
+    break;
+  }
   case "compile": {
     if (!pos[1]) die("usage: fmworld compile <world.json> <srcdir> [--stamp-title TITLE] [--dicts DIR]");
     const world = compileWorld(pos[1], resolveDictsRoot(pos[1], f1(flags, "dicts")));
@@ -3892,6 +4015,19 @@ switch (cmd) {
         die("compile --stamp-title: sources carry no worldOverview to stamp");
       }
       world.worldOverview.name = stampTitle;
+    }
+    // Image downscaling autofires (owner decision): a compiled world ships its
+    // images within the engine's budgets. --no-image-opt opts out; without sharp
+    // installed the pass is skipped with a warning (the compile still succeeds).
+    if (flags["no-image-opt"] !== true) {
+      const sharp = await loadSharp();
+      if (sharp) {
+        const sum = await downscaleWorldImages(world, sharp);
+        if (sum.changed) console.log(`image-opt: downscaled ${sum.changed} image(s) (${sum.bytesBefore} -> ${sum.bytesAfter} bytes)` + (sum.skipped ? `, ${sum.skipped} skipped` : ""));
+        else if (sum.skipped) console.log(`image-opt: ${sum.skipped} animated image(s) skipped`);
+      } else {
+        console.warn("image-opt: sharp not installed - image downscaling skipped (run npm install in the skill directory)");
+      }
     }
     const { errs } = validate(world);
     if (errs.length) {
@@ -4244,6 +4380,7 @@ switch (cmd) {
         [--outdir DIR] [--prompt key=text] [--ref key=/path.png] [--denoise N]
         [--seed N] [--steps N] [--cfg N] [--sampler N] [--neg TEXT] [--style TEXT]
   embed <file> --from DIR --map "key=file.webp[#Name],..." [--quality Q] [--append]
+  optimize-images <file>          downscale over-budget or lossless embedded images to lossy WebP within the engine's caps (autofires on compile; --no-image-opt skips it)
   normalize-media <file>          derive worldOverview.mediaList from named media (app resolves script media writes by name against it)
 
   # standalone Dictionary files (reusable lorebooks, formamorphKind: dictionary)

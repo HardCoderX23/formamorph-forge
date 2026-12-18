@@ -1,7 +1,7 @@
 {
   "name": "formamorph-worldbuilder",
   "version": "1.0.0",
-  "description": "Agent skill + CLI for building and tweaking Formamorph (v3.3.0) story worlds: schema-validated edits, full CRUD, lorebooks, and a ComfyUI image pipeline.",
+  "description": "Agent skill + CLI for building and tweaking Formamorph (v3.12.0) story worlds: schema-validated edits, full CRUD, lorebooks, and a ComfyUI image pipeline.",
   "keywords": [
     "formamorph",
     "world-building",
@@ -19,6 +19,7 @@
     "fmworld": "tools/fmworld.mjs"
   },
   "dependencies": {
+    "sharp": "^0.34.5",
     "yaml": "^2.9.1"
   },
   "scripts": {
@@ -26,8 +27,5 @@
   },
   "engines": {
     "node": ">=18"
-  },
-  "dependencies": {
-    "yaml": "^2.9.1"
   }
 }

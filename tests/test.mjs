@@ -1187,6 +1187,83 @@ test("lint warns when a world targets an app older than 3.12.0", () => {
   assert.doesNotMatch(r.out, /below the 3\.12\.0 authoring target/);
 });
 
+// ---------- image downscaling (app Downscale parity, autofire on compile) ----------
+// sharp is an optional dependency; the image tests load it dynamically so the
+// rest of the suite does not depend on it. Budgets mirror the engine's IMAGE_CAPS.
+
+async function pngDataUrl(width, height) {
+  const sharp = (await import("sharp")).default;
+  const buf = await sharp({ create: { width, height, channels: 3, background: { r: 10, g: 200, b: 30 } } }).png().toBuffer();
+  return `data:image/png;base64,${buf.toString("base64")}`;
+}
+
+async function imageDims(dataUrl) {
+  const sharp = (await import("sharp")).default;
+  const buf = Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64");
+  const meta = await sharp(buf).metadata();
+  return { w: meta.width, h: meta.height, bytes: buf.length, mime: dataUrl.slice(5, dataUrl.indexOf(";")) };
+}
+
+test("optimize-images downscales an over-dimension image to its cap", async () => {
+  const { file, w } = tmpWorld();
+  const j = w();
+  j.entities.find((e) => e.id === "pc-player").images = [{ data: await pngDataUrl(2000, 1500) }];
+  writeWorld(file, j);
+  const r = run("optimize-images", file);
+  assert.equal(r.code, 0, r.err);
+  const after = w().entities.find((e) => e.id === "pc-player").images[0].data;
+  const dims = await imageDims(after);
+  assert.equal(dims.mime, "image/webp");
+  assert.ok(Math.max(dims.w, dims.h) <= 1280, `expected <=1280px, got ${dims.w}x${dims.h}`);
+  assert.ok(dims.bytes <= 256000, `expected <=256000 bytes, got ${dims.bytes}`);
+});
+
+test("optimize-images converts a within-budget lossless PNG to WebP", async () => {
+  const { file, w } = tmpWorld();
+  const j = w();
+  j.entities.find((e) => e.id === "pc-player").images = [{ data: await pngDataUrl(120, 90) }];
+  writeWorld(file, j);
+  const r = run("optimize-images", file);
+  assert.equal(r.code, 0, r.err);
+  const after = w().entities.find((e) => e.id === "pc-player").images[0].data;
+  assert.equal(after.slice(5, after.indexOf(";")), "image/webp", "lossless PNG must convert to WebP");
+});
+
+test("optimize-images leaves a within-budget lossy WebP untouched", () => {
+  const { file, w } = tmpWorld();
+  const j = w();
+  const tiny = readFileSync(join(FIXTURES, "tiny.webp")).toString("base64");
+  j.entities.find((e) => e.id === "pc-player").images = [{ data: `data:image/webp;base64,${tiny}` }];
+  const before = j.entities.find((e) => e.id === "pc-player").images[0].data;
+  writeWorld(file, j);
+  const r = run("optimize-images", file);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(w().entities.find((e) => e.id === "pc-player").images[0].data, before, "within-budget lossy WebP must not change");
+});
+
+test("compile autofires image downscaling; --no-image-opt skips it", async () => {
+  const { dir, file, w } = tmpWorld();
+  const j = w();
+  j.entities.find((e) => e.id === "pc-player").images = [{ data: await pngDataUrl(2000, 1500) }];
+  writeWorld(file, j);
+  const srcdir = join(dir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  const out = join(dir, "compiled.json");
+  let r = run("compile", out, srcdir);
+  assert.equal(r.code, 0, r.err);
+  const compiled = JSON.parse(readFileSync(out, "utf8"));
+  const dims = await imageDims(compiled.entities.find((e) => e.id === "pc-player").images[0].data);
+  assert.equal(dims.mime, "image/webp", "compile must downscale the lossless PNG to WebP");
+  assert.ok(Math.max(dims.w, dims.h) <= 1280, `compile must resize to <=1280px, got ${dims.w}x${dims.h}`);
+  // --no-image-opt leaves the source image as-is
+  const out2 = join(dir, "compiled-raw.json");
+  r = run("compile", out2, srcdir, "--no-image-opt");
+  assert.equal(r.code, 0, r.err);
+  const raw = JSON.parse(readFileSync(out2, "utf8"));
+  const rawDims = await imageDims(raw.entities.find((e) => e.id === "pc-player").images[0].data);
+  assert.ok(Math.max(rawDims.w, rawDims.h) > 1280, `--no-image-opt must skip downscaling, got ${rawDims.w}x${rawDims.h}`);
+});
+
 test("compile is fail-closed: a dangling reference in sources blocks the write", async () => {
   const { dir, file } = worldWithMedia();
   const srcdir = join(dir, "src");
