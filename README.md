@@ -1,10 +1,10 @@
-# formamorph-worldbuilder
+# formamorph-forge
 
-[![CI](https://github.com/HardCoderX23/formamorph-worldbuilder/actions/workflows/ci.yml/badge.svg)](https://github.com/HardCoderX23/formamorph-worldbuilder/actions/workflows/ci.yml)
+[![CI](https://github.com/HardCoderX23/formamorph-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/HardCoderX23/formamorph-forge/actions/workflows/ci.yml)
 
-An agent skill + zero-dependency CLI for building and tweaking **Formamorph** story
-worlds — the `.json` world files imported into the Formamorph AI text-RPG engine
-(world format v3.12.0).
+An agent skill + CLI for building and tweaking **Formamorph** story worlds — the `.json`
+world files imported into the Formamorph AI text-RPG engine (world format v3.12.0). The
+CLI runs on a single dependency (`yaml`); an optional `sharp` adds image downscaling.
 
 Worlds are dense, interlinked JSON: stats with threshold descriptors, character-creation
 trait groups, nested locations with travel connections, entities, keyword-triggered
@@ -37,13 +37,14 @@ suite: `npm test`.
 **As a pi agent skill** (the skill directory *is* the repo root):
 
 ```bash
-git clone https://github.com/HardCoderX23/formamorph-worldbuilder.git ~/.pi/agent/skills/formamorph-worldbuilder
+git clone https://github.com/HardCoderX23/formamorph-forge.git ~/.pi/agent/skills/formamorph-forge
 ```
 
-**As a plain CLI** (Node >= 18; one runtime dependency, `yaml`):
+**As a plain CLI** (Node >= 18; one runtime dependency, `yaml`, plus optional `sharp`
+for image downscaling):
 
 ```bash
-npm install            # installs the yaml dependency
+npm install            # installs yaml, and sharp unless it fails to build
 node tools/fmworld.mjs --help
 # or, for a global `fmworld`:
 npm install -g .
@@ -75,7 +76,7 @@ fmworld validate myworld.json --verbose
 | Update | `patch` (asserting search/replace, `--dry`), `edit <sel> --set/--set-json/--unset`, `set-group` |
 | Delete | `rm <sel> [--cascade]` with reference cleanup |
 | Placement | `place <sel> --at <locId> \| --remove` (stay-routines, the field the app reads), `migrate-placement` (move legacy `locations[].entities` intent into routines) |
-| Images | `gen` (ComfyUI), `embed` (compress + data-URLs), `pick` (reorder displayed image) |
+| Images | `gen` (ComfyUI), `embed` (compress + data-URLs), `pick` (reorder displayed image), `optimize-images` (downscale over-budget/lossless images; autofires on `compile`) |
 | Dictionary files | `dict-new`, `dict-validate`, `dict-lint`, `dict-add`, `dict-edit`, `dict-rm`, `dict-import-world` (standalone reusable lorebooks; same mutate→re-validate→`.bak` contract) |
 | World sources | `split`, `compile`, `migrate`, `sources-status` (author as many YAML files, compile to one world JSON; byte-identical round-trip, fail-closed, media by path — see `reference/SOURCE-FORMAT.md`) |
 
@@ -106,11 +107,14 @@ settings and where each came from.
 `--ref` switches a target to img2img for character likeness from a reference image.
 `embed` converts png/jpg to webp (via `cwebp`) and writes base64 data-URLs into the world;
 `embed --append` pushes onto a node's `images` array (staged variants) instead of replacing.
+`optimize-images` downscales embedded images over the engine's per-site budget (or stored
+lossless) into lossy WebP within the cap — animated images are left alone — and autofires
+on `compile` (`--no-image-opt` skips it; needs the optional `sharp` dependency).
 
 ## Development
 
 ```bash
-npm install     # one-time: installs the yaml dependency
+npm install     # one-time: installs the yaml dependency (+ optional sharp)
 npm test        # node --test tests/*.mjs
 ```
 

@@ -1,4 +1,4 @@
-# Contributing to formamorph-worldbuilder
+# Contributing to formamorph-forge
 
 The `fmworld` CLI + skill for Formamorph world files. This repo is PUBLIC:
 read the privacy rules before touching tracked files.

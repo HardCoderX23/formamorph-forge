@@ -1,4 +1,4 @@
-# Accepted-infos ledger (formamorph-worldbuilder, upstream-audit U8).
+# Accepted-infos ledger (formamorph-forge, upstream-audit U8).
 #
 # Records infos the owner ruled ACCEPT (fix/accept ruling), so accepted infos
 # are tracked and not re-litigated. `fmworld lint` marks a rule-carrying info
