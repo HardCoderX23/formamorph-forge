@@ -1,6 +1,6 @@
 ---
 name: formamorph-worldbuilder
-description: Build and tweak Formamorph (v3.3.0) story worlds — stats, traits, locations, entities, lorebooks, images. Use when creating, editing, or generating assets for a Formamorph world JSON.
+description: Build and tweak Formamorph (v3.12.0) story worlds — stats, traits, locations, entities, lorebooks, images. Use when creating, editing, or generating assets for a Formamorph world JSON.
 ---
 
 # Formamorph Worlds

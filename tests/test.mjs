@@ -37,7 +37,8 @@ test("scaffold produces a world that validates", () => {
   const { file, w } = tmpWorld();
   const r = run("validate", file);
   assert.equal(r.code, 0, r.err);
-  assert.equal(w().version, "3.3.0");
+  assert.equal(w().version, "3.12.0");
+  assert.equal(w().appVersion, "3.12.0");
   assert.equal(w().locations.filter((l) => l.isStarting).length, 1);
   assert.equal(w().entities.filter((e) => e.customPersona).length, 1);
 });
@@ -1103,6 +1104,89 @@ test("split/compile preserve extra image-entry provenance fields (tags/usage)", 
   assert.equal(readFileSync(out, "utf8"), original, "extras must survive split->compile byte-identically");
 });
 
+// ---------- trait-row modifiers normalization + lint (app-compat 3.11.1) ----------
+// The app's trait engine calls `trait.modifiers.filter` unguarded; a trait row
+// without a modifiers array crashes the editor. Src rows sometimes carry a
+// non-schema `mods` key instead - compile normalizes, lint surfaces both.
+
+test("compile normalizes a trait row that carries only a non-schema mods key", () => {
+  const { dir, file } = tmpWorld();
+  let r = run("add-ent", file, "--id", "ent-test", "--name", "Test Entity");
+  assert.equal(r.code, 0, r.err);
+  const srcdir = join(dir, "src");
+  r = run("split", file, srcdir);
+  assert.equal(r.code, 0, r.err);
+  const entPath = join(srcdir, "entities", "ent-test.yaml");
+  const ent = YAML.parse(readFileSync(entPath, "utf8"));
+  ent.traits = [{
+    id: "tr-mods-only", name: "Mods Only",
+    mods: [{ id: "tr-mods-only:m0", kind: "stat", statId: "stat-test", facet: "value", amount: -20 }],
+  }];
+  writeFileSync(entPath, YAML.stringify(ent));
+  const out = join(dir, "compiled.json");
+  r = run("compile", out, srcdir);
+  assert.equal(r.code, 0, "compile must normalize, not fail: " + r.err);
+  const w = JSON.parse(readFileSync(out, "utf8"));
+  const t = w.entities.find((e) => e.id === "ent-test").traits.find((x) => x.id === "tr-mods-only");
+  assert.deepEqual(t.modifiers, [], "trait row must carry an empty modifiers array");
+  assert.equal(t.mods.length, 1, "the dead mods rows are left untouched for lint to surface");
+});
+
+test("validate flags a trait row missing its modifiers array", () => {
+  const { file, w } = tmpWorld();
+  let r = run("add-ent", file, "--id", "ent-test", "--name", "Test Entity");
+  assert.equal(r.code, 0, r.err);
+  const j = w();
+  j.entities.find((x) => x.id === "ent-test").traits = [{ id: "tr-bad", name: "Bad" }];
+  writeWorld(file, j);
+  r = run("validate", file);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /trait tr-bad: missing a modifiers array/);
+});
+
+test("validate warns on the non-schema mods key (dead modifier data)", () => {
+  const { file, w } = tmpWorld();
+  let r = run("add-ent", file, "--id", "ent-test", "--name", "Test Entity");
+  assert.equal(r.code, 0, r.err);
+  const j = w();
+  j.entities.find((x) => x.id === "ent-test").traits = [{
+    id: "tr-mods", name: "Mods", modifiers: [],
+    mods: [{ id: "tr-mods:m0", kind: "stat", statId: "stat-test", facet: "value", amount: 1 }],
+  }];
+  writeWorld(file, j);
+  r = run("validate", file);
+  assert.equal(r.code, 0, "a mods key alone is a warning, not an error: " + r.err);
+  assert.match(r.out, /non-schema 'mods' key/);
+});
+
+// ---------- 3.12.0 authoring target (owner decision: all worlds target Formamorph 3.12.0) ----------
+
+test("scaffold targets the 3.12.0 authoring version", () => {
+  const { w } = tmpWorld();
+  const j = w();
+  assert.equal(j.version, "3.12.0");
+  assert.equal(j.appVersion, "3.12.0");
+});
+
+test("lint warns when a world targets an app older than 3.12.0", () => {
+  const { file, w } = tmpWorld();
+  let j = w();
+  j.appVersion = "3.11.0";
+  writeWorld(file, j);
+  let r = run("lint", file);
+  assert.match(r.out, /appVersion 3\.11\.0 is below the 3\.12\.0 authoring target/);
+  j = w();
+  j.appVersion = "3.12.0";
+  writeWorld(file, j);
+  r = run("lint", file);
+  assert.doesNotMatch(r.out, /below the 3\.12\.0 authoring target/);
+  j = w();
+  j.appVersion = "3.13.1";
+  writeWorld(file, j);
+  r = run("lint", file);
+  assert.doesNotMatch(r.out, /below the 3\.12\.0 authoring target/);
+});
+
 test("compile is fail-closed: a dangling reference in sources blocks the write", async () => {
   const { dir, file } = worldWithMedia();
   const srcdir = join(dir, "src");
@@ -1976,7 +2060,7 @@ test("validate rejects dangling pins from every source (placeholder-pin-broken)"
   ];
   d.options = [{ id: "opt1", name: "O1", type: "boolean", default: false,
     onPins: [{ placeholderId: "ph-nope", valueId: "v1a", value: "x" }] }];
-  d.traits = [{ id: "tr1", name: "T1", placeholderPins: [{ placeholderId: "ph-gone", value: "q" }] }];
+  d.traits = [{ id: "tr1", name: "T1", modifiers: [], placeholderPins: [{ placeholderId: "ph-gone", value: "q" }] }];
   d.placeholders[0].values[0].pins = [{ placeholderId: "ph-vnope", value: "z" }];
   writeWorld(file, d);
   let r = run("validate", file);
@@ -3058,8 +3142,8 @@ function externalFixture() {
   const srcdir = join(dir, "src");
   assert.equal(run("split", file, srcdir).code, 0);
   const dicts = join(dir, "dicts");
-  mkdirSync(join(dicts, "dictionaries"), { recursive: true });
-  writeFileSync(join(dicts, "dictionaries", "testbook.yaml"), SHARED_BOOK);
+  mkdirSync(dicts, { recursive: true });
+  writeFileSync(join(dicts, "testbook.yaml"), SHARED_BOOK);
   return { dir, file, srcdir, dicts };
 }
 
@@ -3090,7 +3174,7 @@ test("compile fails closed when a declared external dictionary is missing or mal
   const r = run("compile", file, srcdir, "--dicts", dicts);
   assert.equal(r.code, 1);
   assert.match(r.err, /external dictionary "nope" not found/);
-  writeFileSync(join(dicts, "dictionaries", "testbook.yaml"), "name: No id, no entries\n");
+  writeFileSync(join(dicts, "testbook.yaml"), "name: No id, no entries\n");
   writeFileSync(idx, YAML.stringify(["external:testbook"], { lineWidth: 0 }));
   const r2 = run("compile", file, srcdir, "--dicts", dicts);
   assert.equal(r2.code, 1);
@@ -3104,7 +3188,7 @@ test("external books round-trip and the src-sync gate covers them", () => {
   let r = run("sources-status", file, srcdir, "--dicts", dicts);
   assert.equal(r.code, 0, r.out + r.err);
   // editing the shared book without recompiling is drift
-  writeFileSync(join(dicts, "dictionaries", "testbook.yaml"), SHARED_BOOK.replace("padlock", "chain"));
+  writeFileSync(join(dicts, "testbook.yaml"), SHARED_BOOK.replace("padlock", "chain"));
   r = run("sources-status", file, srcdir, "--dicts", dicts);
   assert.equal(r.code, 1);
   assert.match(r.err, /drift|recompile/);
@@ -3151,12 +3235,31 @@ test("lint warns when a declaration cannot resolve a dicts root", () => {
   assert.match(out, /dict-external-unresolved/);
 });
 
+test("compile resolves the shared dictionaries directory by walk-up in a repo layout", () => {
+  const base = mkdtempSync(join(tmpdir(), "fmw-"));
+  const repo = join(base, "repo");
+  const wdir = join(repo, "worlds", "testw");
+  mkdirSync(join(repo, "dictionaries"), { recursive: true });
+  mkdirSync(wdir, { recursive: true });
+  writeFileSync(join(repo, "dictionaries", "testbook.yaml"), SHARED_BOOK);
+  const file = join(wdir, "testw.json");
+  assert.equal(run("scaffold", file, "--name", "Test World").code, 0);
+  const srcdir = join(wdir, "src");
+  assert.equal(run("split", file, srcdir).code, 0);
+  declareExternal(srcdir, "testbook");
+  // no --dicts: the walk-up from the srcdir's parent finds repo/dictionaries
+  const r = run("compile", file, srcdir);
+  assert.equal(r.code, 0, r.err);
+  const w = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(w.dictionaries[0].id, "test-shared");
+});
+
 test("dict-check gates shared-book shape", () => {
   const { dicts } = externalFixture();
-  const ok = run("dict-check", join(dicts, "dictionaries", "testbook.yaml"));
+  const ok = run("dict-check", join(dicts, "testbook.yaml"));
   assert.equal(ok.code, 0, ok.err);
   assert.match(ok.out, /ok: .*testbook\.yaml \(1 entries\)/);
-  const bad = join(dicts, "dictionaries", "bad.yaml");
+  const bad = join(dicts, "bad.yaml");
   writeFileSync(bad, "id: x\nentries:\n  - name: no id\n");
   const r = run("dict-check", bad);
   assert.equal(r.code, 1);

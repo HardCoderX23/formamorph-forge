@@ -1,4 +1,4 @@
-# Formamorph World Format — v3.3.0 reference
+# Formamorph World Format — v3.12.0 reference
 
 Reverse-engineered from the commercial 3.11.0 build (`app.asar`) and cross-checked
 against the bundled default worlds (veilwood, emberwatch, rampage, drone, valentines,
@@ -403,10 +403,12 @@ standalone `formamorphKind: "dictionary"` file form is a different artifact).
 - `compile` resolves each declaration and inlines the book at its declared
   index position; the src-sync gate covers it like any other source. A
   declaration that resolves to no well-formed book fails the compile closed.
-- The dicts root is `--dicts <dir>`, else the nearest ancestor of the srcdir's
-  parent carrying both `dictionaries/` and `worlds/` (the repo layout
-  convention). `split` preserves the declaration by position and never copies
-  the shared book into the world; a fresh split bootstraps every book local.
+- The shared dictionaries directory is `--dicts <dir>` (the folder holding the
+  `<name>.yaml` books), else the repo-level `dictionaries/`, found by walking
+  up from the srcdir's parent for an ancestor carrying both `dictionaries/`
+  and `worlds/` (the repo layout convention). `split` preserves the
+  declaration by position and never copies the shared book into the world; a
+  fresh split bootstraps every book local.
 - `fmworld dict-check <book.yaml> [...]` gates the book shape standalone, so a
   broken shared book fails before any world compile touches it.
 - `lint` resolves the declarations (src beside the json) and gates a keyword

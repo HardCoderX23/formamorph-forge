@@ -98,11 +98,12 @@ lives as a single YAML file under `system/`. Image references are **relative to 
 `<srcdir>` root** (e.g. `images/node-0.webp`), so the tree is self-contained.
 
 A `dictionaries/index.yaml` entry may also be an **external declaration**,
-`external:<name>`: `compile` resolves the shared book at the repo-level
-`dictionaries/<name>.yaml` (dicts root = `--dicts`, else the nearest ancestor of
-the srcdir's parent carrying both `dictionaries/` and `worlds/`) and inlines it
-at the declared position. `split` preserves the declaration by position and never
-copies the shared book into the world; a fresh split bootstraps every book local.
+`external:<name>`: `compile` resolves the shared book at `<dicts>/<name>.yaml`
+(`<dicts>` = the `--dicts` directory, else the repo-level `dictionaries/`,
+found by walking up from the srcdir's parent for an ancestor carrying both
+`dictionaries/` and `worlds/`) and inlines it at the declared position. `split`
+preserves the declaration by position and never copies the shared book into the
+world; a fresh split bootstraps every book local.
 An `external:<name>` declaration survives the round trip byte-identically. The
 surface is documented in `reference/FORMAT.md`, "External dictionaries (shared
 books)".
@@ -154,7 +155,7 @@ order matches the original exactly.
 | Command | What it does |
 | --- | --- |
 | `fmworld split <world.json> <srcdir>` | Decompose a compiled world into the source tree. Idempotent. |
-| `fmworld compile <world.json> <srcdir>` | Assemble sources → world JSON. Runs `validate` **fail-closed** (an invalid world is never written) and keeps a rolling `.bak`. `--stamp-title <T>` sets `worldOverview.name` before the gate (the stamped build path). `--dicts <DIR>` names the shared-dictionaries root (else resolved by walk-up). |
+| `fmworld compile <world.json> <srcdir>` | Assemble sources → world JSON. Runs `validate` **fail-closed** (an invalid world is never written) and keeps a rolling `.bak`. `--stamp-title <T>` sets `worldOverview.name` before the gate (the stamped build path). `--dicts <DIR>` names the shared-dictionaries directory (the folder holding the `<name>.yaml` books; else resolved by walk-up). |
 | `fmworld migrate <world.json> <srcdir>` | `split` + recompile + verify byte-identical. The one-shot migration for an existing world; leaves the world JSON untouched. |
 | `fmworld sources-status <world.json> [<srcdir>]` | Sync gate: json == compile(src). With a `build.yaml` beside the json, `worldOverview.name` must equal the stamped title and every other field is strict; without one, strict byte compare (*up to date*, *recompile needed*, or *drift*). Exits non-zero when not up to date. |
 | `fmworld check <world.json> [<srcdir>]` | Bundled gate: `validate` + `lint --fail-on-warns` + `sources-status`. RED if any stage fails. `--dicts <DIR>` forwards to the lint + sync stages. |

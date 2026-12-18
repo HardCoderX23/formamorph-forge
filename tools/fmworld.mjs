@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// fmworld — CLI for building and tweaking Formamorph (v3.3.0) world files.
+// fmworld — CLI for building and tweaking Formamorph (v3.12.0) world files.
 // The world JSON is the compiled artifact; the YAML sources under
 // worlds/<world>/src/ are the authoring truth. Every mutating command
 // validates referential integrity after the change and keeps a rolling
@@ -1546,6 +1546,22 @@ function validate(w, { verbose = false } = {}) {
     });
   }
 
+  // app-compat (3.11.1): the app's trait engine calls `trait.modifiers.filter`
+  // unguarded on every trait row it applies; a row without a modifiers array
+  // throws a TypeError and the world fails to open in the editor. compile
+  // normalizes trait rows, so recompile from sources rather than hand-fixing.
+  const traitRows = traitRowsOf(w);
+  for (const t of traitRows) {
+    if (!t || typeof t !== "object") continue;
+    if (!Array.isArray(t.modifiers)) {
+      errs.push(`trait ${t.id || "?"}: missing a modifiers array - the app's trait engine crashes on this shape; recompile from sources (compile normalizes trait rows)`);
+    }
+  }
+  const deadMods = traitRows.filter((t) => t && typeof t === "object" && t.mods !== undefined);
+  if (deadMods.length) {
+    warns.push(`${deadMods.length} trait row(s) carry a non-schema 'mods' key - the app reads 'modifiers' only, so those rows never apply (dead data; e.g. ${deadMods[0].id || "?"} - move them into modifiers or drop the key)`);
+  }
+
   // trait-group pick bounds (app bench: trait-group-min-above-max is an error)
   for (const g of (w.entities || []).flatMap((e) => e.traitGroups || [])) {
     if (!g || typeof g !== "object") continue;
@@ -2539,10 +2555,11 @@ function inlineImageRef(img, srcdir) {
 // "external:<name>" resolves to <dictsRoot>/dictionaries/<name>.yaml, a book
 // in the world-book shape ({id, name, enabled?, description?, entries}). The
 // book inlines into the compiled world at its declared index position; the
-// src-sync gate covers it like any other source. The dicts root is the
-// --dicts value, else the nearest ancestor of srcdir's parent carrying both
-// dictionaries/ and worlds/ (the repo convention: worlds/<world>/src plus
-// dictionaries/<name>.yaml at the root).
+// src-sync gate covers it like any other source. The shared dictionaries
+// directory is the --dicts value (the folder holding the <name>.yaml books),
+// else the repo-level dictionaries/ found by walking up from srcdir's parent
+// for an ancestor carrying both dictionaries/ and worlds/ (the repo layout
+// convention: worlds/<world>/src plus dictionaries/<name>.yaml at the root).
 
 function bookShapeIssues(book, label) {
   const issues = [];
@@ -2565,8 +2582,8 @@ function bookShapeIssues(book, label) {
   return issues;
 }
 
-function readExternalBook(dictsRoot, name, ctx) {
-  const abs = join(dictsRoot, "dictionaries", `${name}.yaml`);
+function readExternalBook(dictsDir, name, ctx) {
+  const abs = join(dictsDir, `${name}.yaml`);
   if (!existsSync(abs)) die(`${ctx}: external dictionary "${name}" not found at ${abs}`);
   const book = yamlRead(abs);
   const issues = bookShapeIssues(book, `${ctx}: external dictionary "${name}"`);
@@ -2593,7 +2610,7 @@ function resolveDictsRoot(srcdir, explicit) {
   if (typeof explicit === "string") return pathResolve(explicit);
   let dir = dirname(pathResolve(srcdir));
   for (;;) {
-    if (isDir(join(dir, "dictionaries")) && isDir(join(dir, "worlds"))) return dir;
+    if (isDir(join(dir, "dictionaries")) && isDir(join(dir, "worlds"))) return join(dir, "dictionaries");
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
@@ -2689,6 +2706,41 @@ function resolveTraitGroupRefs(world) {
   return world;
 }
 
+// Every trait row in a world: top-level definitions, embedded entity rows, and
+// the defensive group/item sites. The app's schema requires each row to carry a
+// modifiers array; the app's trait engine reads it without a guard.
+function traitRowsOf(w) {
+  return [
+    ...(w.traits || []),
+    ...(w.entities || []).flatMap((e) => e.traits || []),
+    ...(w.entityGroups || []).flatMap((g) => g.traits || []),
+    ...(w.items || []).flatMap((it) => it.traits || []),
+  ];
+}
+
+// App-compat (3.11.1): guarantee every trait row carries a modifiers array. Src
+// rows sometimes carry a non-schema `mods` key instead (the app reads
+// `modifiers` only); the row is normalized to an empty array (empty = no
+// effects) so the compiled world stays schema-valid. The dead `mods` data is
+// left untouched - lint surfaces it.
+function normalizeTraitModifiers(world) {
+  for (const t of traitRowsOf(world)) {
+    if (t && typeof t === "object" && !Array.isArray(t.modifiers)) t.modifiers = [];
+  }
+  return world;
+}
+
+// Semantic-ish compare for dotted "x.y.z" meta fields: true when a < b.
+function versionLessThan(a, b) {
+  const pa = String(a).split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d < 0;
+  }
+  return false;
+}
+
 function compileWorld(srcdir, dictsRoot) {
   const manifestPath = join(srcdir, "world.yaml");
   if (!existsSync(manifestPath)) die(`no world.yaml under ${srcdir} (run split first?)`);
@@ -2709,7 +2761,7 @@ function compileWorld(srcdir, dictsRoot) {
       world[key] = ids.map((id) => {
         if (key === "dictionaries" && typeof id === "string" && id.startsWith("external:")) {
           if (!dictsRoot) {
-            die(`dictionary index declares ${id} but no dicts root resolved - pass --dicts <dir> (a directory holding dictionaries/ and worlds/)`);
+            die(`dictionary index declares ${id} but no shared dictionaries directory resolved - pass --dicts <dir> (the folder holding the <name>.yaml books) or run inside the repo (a worlds/ sibling of dictionaries/)`);
           }
           return readExternalBook(dictsRoot, id.slice("external:".length), "compile");
         }
@@ -2721,6 +2773,7 @@ function compileWorld(srcdir, dictsRoot) {
       world[key] = ref; // scalar string
     }
   }
+  normalizeTraitModifiers(world);
   return resolveTraitGroupRefs(world);
 }
 
@@ -2972,7 +3025,7 @@ switch (cmd) {
     if (existsSync(out)) die("refusing to overwrite: " + out);
     const name = f1(flags, "name") || die("--name required");
     const w = {
-      id: slug(name), version: "3.3.0",
+      id: slug(name), version: "3.12.0", appVersion: "3.12.0",
       worldOverview: {
         name, description: f1(flags, "desc") || "", author: f1(flags, "author") || "",
         thumbnail: null, bgm: null, systemPrompt: "You are the narrator and game engine of this world. Narrate in second person, present tense. Keep player agency sacred.",
@@ -3276,6 +3329,12 @@ switch (cmd) {
       return { name: basename(f), file: f, w: loadWorld(f), extBooks };
     });
     const w = worlds[0].w;
+    // Authoring target: every world targets Formamorph 3.12.0 (owner decision). A world
+    // stamped with an older app still loads - this is visibility for the worlds lane, not
+    // an app gate; recompile against 3.12 sources to clear it.
+    if (typeof w.appVersion === "string" && versionLessThan(w.appVersion, "3.12.0")) {
+      warns.push(`appVersion ${w.appVersion} is below the 3.12.0 authoring target - the app still loads it, but recompile against 3.12 sources to author current`);
+    }
     dictKeyHygiene(worlds, warns, infos);
     // stamp drift: build.yaml carries a semver but the shipped displayed name
     // lacks the suffix (compile-from-src waves bypass the stamp; the policy in

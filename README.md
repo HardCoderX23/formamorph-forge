@@ -4,7 +4,7 @@
 
 An agent skill + zero-dependency CLI for building and tweaking **Formamorph** story
 worlds — the `.json` world files imported into the Formamorph AI text-RPG engine
-(world format v3.3.0).
+(world format v3.12.0).
 
 Worlds are dense, interlinked JSON: stats with threshold descriptors, character-creation
 trait groups, nested locations with travel connections, entities, keyword-triggered
@@ -19,7 +19,7 @@ that file is a bug farm. This repo makes it mechanical instead:
 - **ComfyUI image pipeline** — generate location backgrounds and character portraits from
   the world's own `imageTags` (txt2img) or reference images (img2img), compress, and embed
   as data-URLs.
-- **Schema reference** — `reference/FORMAT.md` documents world format v3.3.0, including the
+- **Schema reference** — `reference/FORMAT.md` documents world format v3.12.0, including the
   reverse-engineered parts the public docs don't cover (descriptor percent semantics,
   `thresholdUnit` raw/percent, trait-modifier facets, lorebook key arrays, opening weights).
 
@@ -121,7 +121,7 @@ CI runs the suite on Node 20 / 22 / 24 via GitHub Actions (`.github/workflows/ci
 ```
 SKILL.md               agent skill entry point (workflow + hard rules)
 CONTRIBUTING.md        branch/commit style, gates, privacy, authoring model
-reference/FORMAT.md    world format v3.3.0 reference, incl. reverse-engineered details
+reference/FORMAT.md    world format v3.12.0 reference, incl. reverse-engineered details
 reference/SOURCE-FORMAT.md  YAML source-tree format (split/compile contract)
 tools/fmworld.mjs      the CLI
 tests/                 node:test suite + fixtures
