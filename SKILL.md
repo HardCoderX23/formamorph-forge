@@ -161,9 +161,9 @@ anime style suffix + quality negative baked in. Targets: `thumbnail`, `loc:<id>`
 reference image; `--denoise` default 0.55).
 
 ```
-fmworld gen <file> --targets thumbnail,loc:loc-hub,ent:guard --outdir /tmp/imgs \
+fmworld gen <file> --targets thumbnail,loc:loc-hub,ent:guard --outdir local/scratch/imgs \
     [--ref ent:guard=/path/ref.png] [--denoise 0.5] [--seed 1000]
-fmworld embed <file> --from /tmp/imgs --map "thumbnail=thumbnail.webp,ent:guard=guard.webp"
+fmworld embed <file> --from local/scratch/imgs --map "thumbnail=thumbnail.webp,ent:guard=guard.webp"
 fmworld validate <file>
 ```
 
