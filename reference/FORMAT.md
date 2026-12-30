@@ -155,7 +155,9 @@ on stuck traits). Upstream warnings are `lint` warnings — `trait-requirement-r
 (contradictory conditions in one row), `trait-requirement-global-same-owner` (a
 world-scope gate reading an entity-held target), `trait-gate-reads-own-stat` (a gate
 reading a stat its own `regen` modifier moves), `trait-group-always-on-over-max`
-(always-on traits above `maxPicks`).
+(always-on traits above `maxPicks`), `trait-group-defaults-over-max` (default,
+non-always-on traits above `maxPicks` - the group opens with more traits than it
+allows).
 
 Static approximations (documented): no `opensTogether` rival search, no
 persona/settlement simulation, owner resolution by scope membership. The cycle /
@@ -345,6 +347,12 @@ valueId must point at the DISABLED variant).
   `fmworld lint` and the app's bench rule `stat-descriptor-out-of-range` flag it.
   Compare starting values against the top threshold's raw value, never against the
   stored threshold.
+- A trait's negative `value` delta is dead weight when the stat's start sits at or
+  under the floor the trait itself sets: bounds derive before the value settles, and
+  a trait's `min` contribution only counts upward. `fmworld lint` and the app's bench
+  rule `stat-trait-delta-clamped` flag it (a warning): the start is the authored value
+  clamped to the range, the floor is `min` plus the trait's own positive `min`
+  contribution.
 - `worldOverview.weather` may set `defaultWeather` and per-opening `weather`; allowed
   kinds: `clear, rain, snow, storm, blizzard, hail, fog, sandstorm, ashfall,
   fallingLeaves, brightSun`.
@@ -496,8 +504,13 @@ dangling. Consequences:
 - An inline `value` that disagrees with the referenced value's text is dead code and
   misleading. `fmworld lint` flags both dangling option pins and this mismatch as
   `option-pin-inversion` (a warning; fails `lint --strict`).
-- `options[].onPins`/`offPins` count as **pin sources**: a placeholder pinned only by
-  an option is not reported "never used".
+- `options[].onPins`/`offPins` are NOT a usage channel (app parity: the bench counts
+  chips + trait `placeholderPins` only): a placeholder pinned only by an option is
+  reported "never used" (`placeholder-unused`, an info), with the option pin noted in
+  the message.
+- A placeholder with no chip but pinned by trait(s) is `placeholder-pinned-unused` (a
+  warning): the trait wires a value in, but no text carries the chip, so the pinned
+  value is never seen. Only the author knows where the chip belongs.
 
 ## Tools, scripts, items, effects, options
 

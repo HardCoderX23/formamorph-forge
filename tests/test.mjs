@@ -685,6 +685,29 @@ test("lint start-above-top descriptor reads percent thresholds over the span", (
   assert.match(out, /stat dngr: starting value 0 sits above the top descriptor \(effective -10\)/);
 });
 
+test("lint warns trait value deltas clamped at the stat floor (stat-trait-delta-clamped)", () => {
+  const { file, w } = tmpWorld();
+  const d = w();
+  d.traitGroups = [{ id: "tg-c", name: "C", order: 1, minPicks: 0, maxPicks: 3 }];
+  d.stats.push({ id: "st-floor", name: "Floor", type: "number", description: "", min: 0, max: 100, value: 0, starting: 0, regen: 0, thresholdUnit: "percent", descriptors: [{ id: "f1", threshold: 50, description: "Mid" }] });
+  d.stats.push({ id: "st-open", name: "Open", type: "number", description: "", min: 0, max: 100, value: 50, starting: 50, regen: 0, thresholdUnit: "percent", descriptors: [{ id: "o1", threshold: 50, description: "Mid" }] });
+  d.traits = [
+    // negative delta on a stat sitting at its floor: the clamp cancels it
+    { id: "tr-neg", name: "Neg", groupId: "tg-c", order: 1, modifiers: [{ id: "m1", kind: "stat", statId: "st-floor", facet: "value", amount: -5 }] },
+    // negative delta on a stat with headroom: applies, no finding
+    { id: "tr-ok", name: "Ok", groupId: "tg-c", order: 2, modifiers: [{ id: "m2", kind: "stat", statId: "st-open", facet: "value", amount: -5 }] },
+    // a min-facet row raises the floor above an otherwise-open start
+    { id: "tr-min", name: "Min", groupId: "tg-c", order: 3, modifiers: [
+      { id: "m3", kind: "stat", statId: "st-open", facet: "min", amount: 60 },
+      { id: "m4", kind: "stat", statId: "st-open", facet: "value", amount: -5 }] },
+  ];
+  writeWorld(file, d);
+  const out = run("lint", file).out;
+  assert.match(out, /stat-trait-delta-clamped: stat "st-floor" \(Floor\): trait "tr-neg" \(Neg\) asks -5 but the stat starts at 0, at or under the trait's floor 0/);
+  assert.doesNotMatch(out, /stat-trait-delta-clamped: stat "st-open" \(Open\): trait "tr-ok"/);
+  assert.match(out, /stat-trait-delta-clamped: stat "st-open" \(Open\): trait "tr-min" \(Min\) asks -5 but the stat starts at 50, at or under the trait's floor 60/);
+});
+
 test("lint flags dangling statGroup/placeholderGroup references", () => {
   const { file, w } = tmpWorld();
   const d = w();
@@ -1144,6 +1167,19 @@ test("validate flags a trait row missing its modifiers array", () => {
   assert.match(r.err, /trait tr-bad: missing a modifiers array/);
 });
 
+test("validate flags a world trait row missing its modifiers array (vmaids crash class, world tier)", () => {
+  // the crash class behind the vmaids open-failure: the app's trait engine reads
+  // trait.modifiers.filter unguarded, on every trait tier it applies. traitRowsOf
+  // covers world traits too, not just entity rows.
+  const { file, w } = tmpWorld();
+  const j = w();
+  j.traits = [{ id: "tr-bad-w", name: "Bad" }];
+  writeWorld(file, j);
+  const r = run("validate", file);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /trait tr-bad-w: missing a modifiers array/);
+});
+
 test("validate warns on the non-schema mods key (dead modifier data)", () => {
   const { file, w } = tmpWorld();
   let r = run("add-ent", file, "--id", "ent-test", "--name", "Test Entity");
@@ -1241,7 +1277,9 @@ test("optimize-images leaves a within-budget lossy WebP untouched", () => {
   assert.equal(w().entities.find((e) => e.id === "pc-player").images[0].data, before, "within-budget lossy WebP must not change");
 });
 
-test("compile autofires image downscaling; --no-image-opt skips it", async () => {
+test("compile autofires image downscaling; --no-image-opt skips it", async (t) => {
+  const probe = spawnSync("cwebp", ["-version"], { encoding: "utf8" });
+  if (probe.status !== 0) return t.skip("cwebp not installed");
   const { dir, file, w } = tmpWorld();
   const j = w();
   j.entities.find((e) => e.id === "pc-player").images = [{ data: await pngDataUrl(2000, 1500) }];
@@ -1761,6 +1799,20 @@ test("lint reproduces the app's 8-placeholder element-gate set shape", () => {
   }
 });
 
+test("lint warns trait-pinned placeholders no chip carries (app rule placeholder-pinned-unused)", () => {
+  // parityWorld: ph-traitpin is trait-pinned but no text carries its chip - the
+  // forgot-to-place case the app reports as a warning, not an info.
+  const { file, w } = parityWorld();
+  const out = run("lint", file).out;
+  assert.match(out, /placeholder-pinned-unused: placeholder ph-traitpin \(TraitPinned\) is pinned by trait\(s\) "Pin Trait" \(t-pin\) but no \{\{ph:\.\.\.\}\} chip carries it/);
+  // once a chip carries it, the pinned value is seen and the warning clears
+  const d = w();
+  d.worldOverview.systemPrompt += " carries {{ph:ph-traitpin:world:v1}} inline";
+  writeWorld(file, d);
+  const out2 = run("lint", file).out;
+  assert.doesNotMatch(out2, /placeholder-pinned-unused/);
+});
+
 // ---------- build-stamp-aware sync gate: sources-status / srcdiff / check ----------
 
 // The check bundle includes lint --fail-on-warns, so test worlds must be
@@ -2276,7 +2328,8 @@ test("lint warns entity pin ties on one target (placeholder-pin-entity-tie)", ()
 // validate errors: trait-group-min-unreachable, trait-group-defaults-below-min,
 // trait-requirement-never-unlockable. Upstream warnings are lint warnings:
 // trait-requirement-row-never-holds, trait-requirement-global-same-owner,
-// trait-gate-reads-own-stat, trait-group-always-on-over-max.
+// trait-gate-reads-own-stat, trait-group-always-on-over-max,
+// trait-group-defaults-over-max.
 // Documented static approximations: no opensTogether rival search, no
 // persona/settlement simulation, owner resolution by scope membership.
 // The cycle/unstable/unresolved remainder needs play-order semantics (follow-on).
@@ -2372,6 +2425,28 @@ test("lint warns groups whose always-on traits exceed maxPicks (trait-group-alwa
     ];
   });
   assert.ok(!/trait-group-always-on-over-max/.test(run("lint", ok.file).out));
+});
+
+test("lint warns groups whose default traits exceed maxPicks (trait-group-defaults-over-max)", () => {
+  const { file } = gatedTraitWorld((d) => {
+    d.traitGroups = [{ id: "tg-g", name: "G", order: 1, minPicks: 0, maxPicks: 1 }];
+    d.traits = [
+      { id: "tr-a", name: "A", groupId: "tg-g", order: 1, isDefault: true, modifiers: [] },
+      { id: "tr-b", name: "B", groupId: "tg-g", order: 2, isDefault: true, modifiers: [] },
+    ];
+  });
+  const r = run("lint", file);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /trait-group-defaults-over-max/);
+  // always-on defaults are forced, not picked: they do not count against maxPicks
+  const ok = gatedTraitWorld((d) => {
+    d.traitGroups = [{ id: "tg-g", name: "G", order: 1, minPicks: 0, maxPicks: 1 }];
+    d.traits = [
+      { id: "tr-a", name: "A", groupId: "tg-g", order: 1, isDefault: true, mode: "alwaysOn", modifiers: [] },
+      { id: "tr-b", name: "B", groupId: "tg-g", order: 2, isDefault: true, modifiers: [] },
+    ];
+  });
+  assert.ok(!/trait-group-defaults-over-max/.test(run("lint", ok.file).out));
 });
 
 test("lint warns global traits gating on entity-held targets (trait-requirement-global-same-owner)", () => {

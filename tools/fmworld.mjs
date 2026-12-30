@@ -1081,6 +1081,13 @@ function traitGateScan(w) {
       if (alwaysOn.length > max) {
         warns.push(`trait-group-always-on-over-max: trait group "${grp.id}": ${alwaysOn.length} always-on trait(s) over maxPicks ${max}`);
       }
+      // app rule trait-group-defaults-over-max (bench warning): the group's default,
+      // pickable traits (isDefault, not always-on) open together at creation; more of
+      // them than maxPicks allows is a group that cannot hold its own defaults.
+      const toggleDefaults = inGroup.filter((t) => t.isDefault && t.mode !== "alwaysOn" && t.mode !== "hidden").length;
+      if (toggleDefaults > max) {
+        warns.push(`trait-group-defaults-over-max: trait group "${grp.id}": ${toggleDefaults} default trait(s) over maxPicks ${max} - the group opens with more traits than maxPicks allows`);
+      }
     }
   }
   // trait-requirement-global-same-owner (upstream W): a world-scope gate reading
@@ -3524,6 +3531,38 @@ switch (cmd) {
       }
       if (String(s.type || "").toLowerCase() === "percentage" && (s.min !== 0 || s.max !== 100)) warns.push(`stat ${s.id}: type percentage but min/max are ${s.min}/${s.max} (the app expects 0/100)`);
     }
+    // app rule stat-trait-delta-clamped (bench warning): a trait's negative value
+    // delta is dead weight when the stat's start sits at or under the floor the
+    // trait itself sets - bounds derive before the value settles, and a trait's min
+    // contribution only counts upward (app traitRuntime deriveEffectiveStats). The
+    // app iterates world stats x player-reaching traits (world traits + persona
+    // entity traits); fmworld spans both stat tiers like its other stat rules.
+    // Start mirrors the app's statStartValue (statDescriptorGeometry.ts): the
+    // authored start clamped to the range - the app reads `value`, and fmworld
+    // worlds carry `value` and `starting` in lockstep, so `starting` is the
+    // fallback for valueless rows.
+    const clampPool = [
+      ...(w.traits || []),
+      ...(w.entities || []).filter((e) => e.persona || e.customPersona).flatMap((e) => e.traits || []),
+    ];
+    for (const s of allStats(w)) {
+      const sMin = s.min ?? 0, sMax = s.max ?? 100;
+      const start = Math.min(Math.max(s.value ?? s.starting ?? sMin, sMin), sMax);
+      for (const t of clampPool) {
+        let delta = 0, minFloor = 0;
+        for (const m of t.modifiers || []) {
+          const isStat = m.kind === "stat" || (m.kind === undefined && m.statId !== undefined);
+          if (!isStat || m.statId !== s.id) continue;
+          if (m.facet === "value") delta += m.amount ?? 0;
+          else if (m.facet === "min") minFloor += m.amount ?? 0;
+        }
+        if (delta >= 0) continue;
+        const floor = sMin + Math.max(0, minFloor);
+        if (start <= floor) {
+          warns.push(`stat-trait-delta-clamped: stat "${s.id}" (${s.name}): trait "${t.id}" (${t.name}) asks ${delta} but the stat starts at ${start}, at or under the trait's floor ${floor} - the clamp cancels the penalty`);
+        }
+      }
+    }
     // trait groups (availability spans persona + world-level traits - the
     // validate rule counts both placements)
     for (const g of (p?.traitGroups || [])) {
@@ -3662,13 +3701,21 @@ switch (cmd) {
       for (const pin of [...(o.onPins || []), ...(o.offPins || [])]) optPinned.add(pin.placeholderId);
     }
     for (const ph of w.placeholders || []) {
-      const pinned = [...(w.traits || []), ...(w.entities || []).flatMap((e) => e.traits || [])]
-        .some((t) => (t.placeholderPins || []).some((pin) => pin.placeholderId === ph.id));
-      if (!chipHits.has(ph.id) && !pinned) {
+      const pinners = [...(w.traits || []), ...(w.entities || []).flatMap((e) => e.traits || [])]
+        .filter((t) => (t.placeholderPins || []).some((pin) => pin.placeholderId === ph.id));
+      if (chipHits.has(ph.id)) continue;
+      if (pinners.length === 0) {
         const why = optPinned.has(ph.id)
           ? "no {{ph:...}} chip references it and no trait pins it; it is pinned only via options.onPins/offPins, which the app's bench does not count as usage"
           : "no {{ph:...}} chip references it and nothing pins it";
         infos.push(`placeholder ${ph.id} (${ph.name}) is defined but never used (${why})`);
+      } else {
+        // app rule placeholder-pinned-unused (bench warning): the forgot-to-place
+        // case - a trait wires a value in, but no text carries the chip, so the
+        // pinned value is never seen. No fix: only the author knows where the chip
+        // belongs.
+        const names = pinners.map((t) => `"${t.name}" (${t.id})`).join(", ");
+        warns.push(`placeholder-pinned-unused: placeholder ${ph.id} (${ph.name}) is pinned by trait(s) ${names} but no {{ph:...}} chip carries it - the pinned value is never seen`);
       }
     }
     // Pin integrity warnings (U2: upstream bench parity)
