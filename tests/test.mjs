@@ -2042,6 +2042,27 @@ test("validate rejects unknown stat references in script code", () => {
   assert.match(r.err, /"Ghost"/);
 });
 
+test("validate exempts namespace-prefixed memory record names from the unknown-stat check", () => {
+  // Handler code compares memory record names through the same .name idiom as stat
+  // lookups; the namespaced literals are record vocabulary, not world stats
+  // (toolkit pattern: roll:/aspect:/clock:/conflict:/contest:/challenge:/carry:).
+  const rec = scriptWorld((j) => {
+    j.stats[0].scripts = statScript(
+      'for (const m of memories) { if (m && m.name === "roll:latest") { latest = m; break; } }' +
+      'if (m && m.name === "aspect:" + id) { return "dup"; }' +
+      'for (const m of memories) { if (m && m.name === "clock:") { c = m; } }');
+  });
+  assert.equal(run("validate", rec.file).code, 0, "namespaced record names must not flag");
+  // true positive: a plain unknown stat name still flags
+  const bad = scriptWorld((j) => {
+    j.stats[0].scripts = statScript('if (s.name === "NotAStat") { x = 1; }');
+  });
+  const r = run("validate", bad.file);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /script-unknown-stat/);
+  assert.match(r.err, /NotAStat/);
+});
+
 test("validate rejects unknown body assignments in script code", () => {
   const { file } = scriptWorld((j) => {
     j.stats[0].scripts = statScript('persona.body = "Ghost Form";');

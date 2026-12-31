@@ -402,6 +402,15 @@ function comparedStatNames(code) {
     .map((s) => s.replace(/\\(.)/g, "$1"));
 }
 
+// Memory record names ride a namespace-prefix convention (roll:, aspect:, clock:,
+// conflict:, contest:, challenge:, carry:, ...): handler code compares them through
+// the same .name idiom as stat lookups. A namespace-prefixed literal is a record
+// name, not a stat name (stat names are plain words), so the unknown-stat check
+// excludes them. The record vocabulary is world/toolkit-defined (not app-global),
+// so the convention - not a hardcoded list - is the marker; runtime behavior is
+// unaffected (record-reading handlers pass behavior probes).
+const RECORD_NAME_RE = /^[\w.-]+:/;
+
 // Literal Body names assigned to a `.body` (persona/owner/entities.X); computed
 // names skipped. Raw code (the literals are strings).
 const BODY_WRITE_RE = /(?:\b(?:persona|owner)|\bentities(?:\.[\w$]+|\[\s*(?:"[^"]*"|'[^']*')\s*\]))\??\.body\s*=(?!=)\s*(["'`])((?:\\.|(?!\1)[^\\\n\r])*)\1/g;
@@ -589,6 +598,8 @@ function scriptStaticScan(w) {
       }
     }
     for (const name of comparedStatNames(sc.code)) {
+      // Namespaced literals are memory record names, not stats (see RECORD_NAME_RE).
+      if (RECORD_NAME_RE.test(name)) continue;
       if (!known.world.has(name) && !ownerKnows(name)) errs.push(`script-unknown-stat: ${ref}: unknown stat name "${name}" (.name comparison)`);
     }
     for (const name of assignedBodyNames(sc.code)) {

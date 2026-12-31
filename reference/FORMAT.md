@@ -563,7 +563,10 @@ traceability.
 - `validate` (errors): `script-unknown-stat` — stat/entity lookups (`stats.X`,
   `owner.stats.X`, `persona.stats.X`, `entities.E.stats.X`) and `.name` comparisons
   must resolve against the world's stats (code name = authored name with placeholder
-  chips resolved to the placeholder's own name); `script-unknown-body` — literal
+  chips resolved to the placeholder's own name). A namespace-prefixed literal in a
+  `.name` comparison (`roll:latest`, `aspect:`) is a memory record name, not a stat,
+  and is exempt - record vocabulary is toolkit-defined, so the namespace convention
+  is the marker; `script-unknown-body` — literal
   `.body = "Name"` assignments must match a world Body. Only literal names are
   scanned: computed keys and template-dynamic strings are out of reach.
 - `lint` (warnings): `script-unknown-media` (media-name literals on media surfaces —
