@@ -2130,6 +2130,26 @@ test("lint warns two writers on the same stat field at one timing", () => {
   assert.ok(!/script-two-writers/.test(run("lint", split.file).out));
 });
 
+test("lint exempts audit ledger counters from the two-writers check", () => {
+  // Ledger/audit counters (world stat ids prefixed audit_) are written by
+  // multiple toolkit tools by design (spend/gain/compel/contest accumulate the
+  // same ledger): the two-writers check exempts them.
+  const ledger = scriptWorld((j) => {
+    j.stats[0] = { id: "audit_actor_spent", name: "audit_actor_spent", type: "number", description: "", min: 0, max: 1000, value: 0, starting: 0, regen: 0, descriptors: [] };
+    j.stats[0].scripts = statScript("stats.audit_actor_spent.value += 1;", "before");
+    j.stats.push({ id: "st-ledger-writer", name: "Ledger Writer", type: "number", description: "", min: 0, max: 10, value: 1, starting: 1, regen: 0, descriptors: [],
+      scripts: statScript("stats.audit_actor_spent.value += 2;", "before", "sc-2") });
+  });
+  assert.ok(!/script-two-writers/.test(run("lint", ledger.file).out), "audit ledger counter must not warn");
+  // true positive: a non-ledger stat written by two scripts at one timing still flags
+  const plain = scriptWorld((j) => {
+    j.stats[0].scripts = statScript("stats.Anima.value = 1;", "before");
+    j.stats.push({ id: "st-vit", name: "Vitality", type: "number", description: "", min: 0, max: 10, value: 5, starting: 5, regen: 0, descriptors: [],
+      scripts: statScript("stats.Anima.value = 2;", "before", "sc-2") });
+  });
+  assert.match(run("lint", plain.file).out, /script-two-writers/);
+});
+
 test("lint warns before-timing scripts that read delta", () => {
   const { file } = scriptWorld((j) => {
     j.stats[0].scripts = statScript("const d = stats.Anima.delta;");

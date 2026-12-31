@@ -612,7 +612,13 @@ function scriptStaticScan(w) {
       warns.push(`script-before-reads-delta: ${ref}: reads .delta at a timing where every delta is zero (runs before the AI and before Regen)`);
     }
   }
-  // two-writers: two or more scripts writing the same stat field at one timing
+  // two-writers: two or more scripts writing the same stat field at one timing.
+  // Ledger/audit counters (world stat ids prefixed audit_) are intentionally
+  // written by multiple toolkit tools (spend/gain/compel/contest accumulate the
+  // same ledger), so the check exempts them; the prefix is the toolkit's
+  // ledger-counter convention, not a hardcoded list (mirrors the namespace-prefix
+  // record-name exemption above).
+  const LEDGER_COUNTER_RE = /^w:audit_/;
   const groups = new Map();
   for (const sc of scripts) {
     for (const wr of scanStatWrites(blankCode(sc.code))) {
@@ -625,7 +631,7 @@ function scriptStaticScan(w) {
     }
   }
   for (const g of groups.values()) {
-    if (g.writers.size >= 2) {
+    if (g.writers.size >= 2 && !LEDGER_COUNTER_RE.test(g.target)) {
       warns.push(`script-two-writers: ${[...g.writers].join("; ")} write stat field "${g.field}" at timing "${g.timing}" (${g.target}) - the later write wins`);
     }
   }

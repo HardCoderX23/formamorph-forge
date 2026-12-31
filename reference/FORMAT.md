@@ -572,7 +572,9 @@ traceability.
 - `lint` (warnings): `script-unknown-media` (media-name literals on media surfaces —
   `entityImage` & co., `media.image("Name")` — must match a NAMED media entry;
   runtime-auto-named media cannot be known statically), `script-two-writers` (two or
-  more scripts writing the same stat field at one timing), `script-before-reads-delta`
+  more scripts writing the same stat field at one timing - ledger/audit counters,
+  world stat ids prefixed `audit_`, are exempt: toolkit tools write them by design),
+  `script-before-reads-delta`
   (`.delta` reads at timings where every delta is zero), `script-overrides-trait` (a
   stat script overwriting a trait value change without reading the stat).
 - `fmworld script-check <file>` runs every script in a Node VM against a best-effort
